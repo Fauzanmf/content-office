@@ -1,0 +1,14 @@
+{
+  "name": "kantor-digital",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Kantor digital isometrik: divisi niche dengan agen Claude Code yang membuat video animasi (brainstorm → script → studio → QC).",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "MOCK_MODE=1 ALLOW_NO_AUTH=1 node server.js"
+  }
+}

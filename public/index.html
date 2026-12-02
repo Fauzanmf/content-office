@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Kantor Digital</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏢</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="login" class="overlay hidden">
+    <form id="loginForm" class="card login">
+      <div class="logo">🏢</div>
+      <h1>Kantor Digital</h1>
+      <p class="muted">Masukkan token akses (ACCESS_TOKEN di server).</p>
+      <input id="tokenInput" type="password" autocomplete="current-password" placeholder="Token akses" required />
+      <button class="btn primary" type="submit">Masuk</button>
+      <p id="loginError" class="error"></p>
+    </form>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">🏢 <span>Kantor Digital</span></div>
+    <span id="modeBadge" class="badge">…</span>
+    <div id="stats" class="stats"></div>
+    <div class="spacer"></div>
+    <button id="fitBtn" class="btn ghost small" title="Tampilkan semua ruang">⤢ Pas</button>
+    <button id="logoutBtn" class="btn ghost small" title="Keluar">Keluar</button>
+  </header>
+
+  <main class="layout">
+    <section class="stage">
+      <canvas id="office" aria-label="Tampilan kantor digital isometrik"></canvas>
+      <div class="hint">Seret untuk geser · scroll/cubit untuk zoom · klik karakter untuk memberi arahan · klik berkas untuk detail</div>
+      <div id="banner" class="banner hidden"></div>
+    </section>
+
+    <aside class="panel">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="command">🎬 Perintah</button>
+        <button class="tab" data-tab="jobs">📋 Pekerjaan</button>
+        <button class="tab" data-tab="ceo">👑 Ruang CEO</button>
+      </nav>
+
+      <div class="tabpane" id="tab-command">
+        <form id="commandForm" class="form">
+          <label>Divisi
+            <select id="cmdDivision" required></select>
+          </label>
+          <label>Arahan topik <span class="muted">(opsional)</span>
+            <textarea id="cmdTopic" rows="3" maxlength="600" placeholder="Kosongkan agar tim memilih topik sendiri. Contoh: fakta unik tentang gunung berapi"></textarea>
+          </label>
+          <label>Jumlah video
+            <input id="cmdCount" type="number" min="1" max="10" value="1" />
+          </label>
+          <button class="btn primary" type="submit">▶ Kerjakan</button>
+          <p id="cmdMsg" class="muted small"></p>
+        </form>
+        <div class="explain">
+          <h3>Alur kerja tiap divisi</h3>
+          <ol>
+            <li><b>💡 Brainstorm</b> — Ideator memilih ide terbaik → <code>01-ide.md</code></li>
+            <li><b>✍️ Script</b> — Penulis menyusun naskah per adegan → <code>02-script.md</code></li>
+            <li><b>🎬 Studio</b> — Sutradara membuat & merender film dengan Lemo-Opuscar → <code>final.mp4</code></li>
+            <li><b>✅ QC</b> — Editor memeriksa video & menulis judul, deskripsi, tag → <code>04-publikasi.md</code></li>
+          </ol>
+          <p id="limitsInfo" class="muted small"></p>
+        </div>
+      </div>
+
+      <div class="tabpane hidden" id="tab-staff">
+        <div id="staffHead" class="staff-head"></div>
+        <div id="staffStatus" class="activity"></div>
+
+        <section class="ceo-section">
+          <h3>📨 Arahan untuk satu video</h3>
+          <label>Video
+            <select id="staffJob"></select>
+          </label>
+          <p id="staffRelation" class="muted small"></p>
+          <div id="staffDirectives" class="list"></div>
+          <textarea id="staffText" rows="3" maxlength="1500" placeholder="Contoh: Hook-nya pakai pertanyaan yang lebih mengejutkan. / Ganti gaya visual jadi lebih cerah."></textarea>
+          <div class="row end">
+            <button id="staffSend" class="btn small">📨 Titipkan arahan</button>
+            <button id="staffRedo" class="btn small primary">🔁 Kerjakan ulang dari tahap ini</button>
+          </div>
+          <p id="staffMsg" class="muted small"></p>
+        </section>
+
+        <section class="ceo-section">
+          <h3 id="staffNoteTitle">📌 Arahan tetap</h3>
+          <p class="muted small">Selalu dipakai staf ini untuk semua video baru di divisi ini, sampai kamu mengubah atau mengosongkannya.</p>
+          <textarea id="staffNote" rows="3" maxlength="1500" placeholder="Contoh: Selalu siapkan 3 opsi hook dan pilih yang paling kuat."></textarea>
+          <div class="row end"><button id="staffNoteSave" class="btn small primary">Simpan arahan tetap</button></div>
+          <p id="staffNoteMsg" class="muted small"></p>
+        </section>
+      </div>
+
+      <div class="tabpane hidden" id="tab-ceo">
+        <section class="ceo-section">
+          <h3>📌 Aturan Do &amp; Don't</h3>
+          <p class="muted small">Selalu disertakan ke setiap staf (Ideator, Penulis, Sutradara, Editor). Editor QC juga memeriksa kepatuhannya. Perubahan berlaku untuk tahap berikutnya yang dimulai.</p>
+          <form id="ruleForm" class="form">
+            <div class="row">
+              <select id="ruleType"><option value="do">✅ Lakukan</option><option value="dont">⛔ Jangan</option></select>
+              <select id="ruleScope"></select>
+            </div>
+            <textarea id="ruleText" rows="2" maxlength="500" required placeholder="Contoh: Jangan menampilkan darah atau kekerasan. / Selalu sebut sumber fakta di deskripsi."></textarea>
+            <div class="row end"><button class="btn primary small" type="submit">＋ Tambah aturan</button></div>
+            <p id="ruleMsg" class="error"></p>
+          </form>
+          <div id="ruleList" class="list"></div>
+        </section>
+
+        <section class="ceo-section">
+          <h3>🏷️ Niche / Divisi</h3>
+          <div id="divisionList" class="list"></div>
+        <button id="newDivisionBtn" class="btn">＋ Divisi baru</button>
+        <form id="divisionForm" class="form hidden">
+          <h3 id="divisionFormTitle">Divisi baru</h3>
+          <input type="hidden" id="divId" />
+          <label>Nama divisi <input id="divName" maxlength="40" required placeholder="Misal: Sains Seru" /></label>
+          <label>Niche <textarea id="divNiche" rows="2" maxlength="400" required placeholder="Misal: fakta sains unik untuk remaja, dijelaskan dengan analogi lucu"></textarea></label>
+          <label>Target penonton <input id="divAudience" maxlength="200" placeholder="Misal: remaja & dewasa muda Indonesia" /></label>
+          <div class="row">
+            <label>Bahasa <input id="divLanguage" maxlength="40" value="Indonesia" /></label>
+            <label>Format
+              <select id="divFormat"><option value="9:16">9:16 Shorts</option><option value="16:9">16:9 Biasa</option></select>
+            </label>
+          </div>
+          <div class="row">
+            <label>Durasi (detik) <input id="divDuration" type="number" min="10" max="600" value="45" /></label>
+            <label>Warna ruang <input id="divColor" type="color" value="#6366f1" /></label>
+          </div>
+          <label>Kanal YouTube <span class="muted">(opsional, untuk analitik nanti)</span> <input id="divChannel" maxlength="200" placeholder="@namakanal atau URL kanal" /></label>
+          <label>Gaya Lemo-Opuscar <span class="muted">(opsional)</span> <input id="divStyle" maxlength="200" placeholder="Kosongkan agar Sutradara memilih" /></label>
+          <label>Catatan gaya kanal <span class="muted">(opsional)</span> <textarea id="divNotes" rows="2" maxlength="800" placeholder="Nada bicara, larangan, ciri khas, dsb."></textarea></label>
+          <div class="row end">
+            <button type="button" id="divCancel" class="btn ghost">Batal</button>
+            <button type="submit" class="btn primary">Simpan</button>
+          </div>
+          <p id="divMsg" class="error"></p>
+        </form>
+        </section>
+
+        <section class="ceo-section">
+          <h3>📊 Analitik kanal YouTube</h3>
+          <div class="explain small">Belum terhubung. Isi kolom <b>Kanal YouTube</b> di tiap divisi sekarang. Nanti ruang ini bisa disambungkan ke YouTube Data/Analytics API untuk memantau views, retensi, dan performa tiap video per niche.</div>
+        </section>
+      </div>
+
+      <div class="tabpane hidden" id="tab-jobs">
+        <div class="row">
+          <select id="jobFilter"><option value="">Semua divisi</option></select>
+          <select id="jobStatusFilter">
+            <option value="">Semua status</option>
+            <option value="active">Aktif</option>
+            <option value="done">Selesai</option>
+            <option value="error">Gagal</option>
+          </select>
+        </div>
+        <div id="jobList" class="list"></div>
+        <div id="jobDetail" class="hidden"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="viewer" class="overlay hidden">
+    <div class="card viewer">
+      <div class="viewer-head"><b id="viewerTitle"></b><button id="viewerClose" class="btn ghost small">Tutup ✕</button></div>
+      <pre id="viewerBody"></pre>
+    </div>
+  </div>
+
+  <script src="office.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

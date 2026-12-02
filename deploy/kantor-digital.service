@@ -1,0 +1,22 @@
+[Unit]
+Description=Kantor Digital (agen video Claude Code)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kantor
+Group=kantor
+WorkingDirectory=/home/kantor/kantor-digital
+# Sesuaikan dengan hasil `which node` dan lokasi `claude` milik user kantor.
+Environment=PATH=/home/kantor/.npm-global/bin:/home/kantor/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+# Matikan juga proses Claude/render yang sedang berjalan saat service berhenti.
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

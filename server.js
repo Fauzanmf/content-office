@@ -1,0 +1,380 @@
+'use strict';
+// Kantor Digital — server HTTP tanpa dependency (Node 20+).
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const cfg = require('./lib/config');
+const Store = require('./lib/store');
+const { Orchestrator, STAGES } = require('./lib/orchestrator');
+const { createClaudeRunner, createMockRunner, claudeAvailable } = require('./lib/runner');
+
+// ---------- persiapan ----------
+if (!cfg.accessToken && !cfg.allowNoAuth) {
+  console.error('ACCESS_TOKEN belum diisi. Isi di file .env (lihat .env.example), atau ALLOW_NO_AUTH=1 untuk uji lokal saja.');
+  process.exit(1);
+}
+
+let claudeInfo = { ok: false, error: 'mode simulasi' };
+if (!cfg.mockMode) {
+  claudeInfo = claudeAvailable(cfg.claudeBin);
+  if (!claudeInfo.ok) console.warn(`[peringatan] Claude Code tidak bisa dijalankan: ${claudeInfo.error}`);
+  else console.log(`[info] ${claudeInfo.version}`);
+}
+const mode = cfg.mockMode ? 'simulasi' : claudeInfo.ok ? 'live' : 'claude-tidak-ditemukan';
+
+const store = new Store(cfg.dataDir);
+const runner = cfg.mockMode ? createMockRunner(cfg) : createClaudeRunner(cfg);
+const orch = new Orchestrator(store, cfg, runner);
+
+// ---------- auth ----------
+const SESSION = cfg.accessToken ? crypto.createHmac('sha256', cfg.accessToken).update('kantor-digital-session-v1').digest('hex') : '';
+
+function safeEqual(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+function cookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function authed(req) {
+  if (!cfg.accessToken) return true;
+  const c = cookies(req).kd_session;
+  return !!c && safeEqual(c, SESSION);
+}
+const loginAttempts = new Map(); // ip -> {n, t}
+function rateLimited(ip) {
+  const e = loginAttempts.get(ip);
+  const t = Date.now();
+  if (!e || t - e.t > 15 * 60000) {
+    loginAttempts.set(ip, { n: 1, t });
+    return false;
+  }
+  e.n++;
+  return e.n > 10;
+}
+
+// ---------- util HTTP ----------
+function send(res, code, body, headers = {}) {
+  const isObj = typeof body === 'object' && !Buffer.isBuffer(body);
+  res.writeHead(code, {
+    'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(isObj ? JSON.stringify(body) : body);
+}
+function readJson(req, limit = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    if (!/application\/json/i.test(req.headers['content-type'] || '')) return reject(Object.assign(new Error('Content-Type harus application/json'), { status: 415 }));
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(Object.assign(new Error('Body terlalu besar'), { status: 413 }));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch {
+        reject(Object.assign(new Error('JSON tidak valid'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.srt': 'text/plain; charset=utf-8',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.ico': 'image/x-icon',
+};
+
+function serveFile(req, res, file, extraHeaders = {}) {
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) return send(res, 404, 'Tidak ditemukan');
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const range = req.headers.range;
+    const base = { 'Content-Type': type, 'Accept-Ranges': 'bytes', ...extraHeaders };
+    if (range) {
+      const m = range.match(/bytes=(\d*)-(\d*)/);
+      let start = m && m[1] ? parseInt(m[1], 10) : 0;
+      let end = m && m[2] ? parseInt(m[2], 10) : st.size - 1;
+      if (m && !m[1] && m[2]) {
+        start = Math.max(0, st.size - parseInt(m[2], 10));
+        end = st.size - 1;
+      }
+      if (start >= st.size || end >= st.size || start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+        return res.end();
+      }
+      res.writeHead(206, { ...base, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+      return fs.createReadStream(file, { start, end }).pipe(res);
+    }
+    res.writeHead(200, { ...base, 'Content-Length': st.size });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).pipe(res);
+  });
+}
+
+// ---------- data publik ----------
+function publicJob(job, full = false) {
+  const { dir, cancelRequested, ...rest } = job;
+  return { ...rest, log: full ? job.log : (job.log || []).slice(-40) };
+}
+function snapshot() {
+  return {
+    mode,
+    claude: claudeInfo.ok ? claudeInfo.version : null,
+    stages: STAGES.map(({ id, name, staff, heavy }) => ({ id, name, staff, heavy })),
+    limits: { light: cfg.lightConcurrency, heavy: cfg.heavyConcurrency, total: cfg.maxTotalConcurrency },
+    divisions: store.data.divisions,
+    rules: store.data.rules,
+    jobs: store.data.jobs.map((j) => publicJob(j)),
+  };
+}
+
+// ---------- SSE ----------
+const clients = new Set();
+function broadcast(msg) {
+  const data = `data: ${JSON.stringify(msg)}\n\n`;
+  for (const res of clients) res.write(data);
+}
+orch.on('job', (job) => broadcast({ type: 'job', job: publicJob(job) }));
+orch.on('jobDeleted', (id) => broadcast({ type: 'jobDeleted', id }));
+orch.on('division', (division) => broadcast({ type: 'division', division }));
+orch.on('divisionDeleted', (id) => broadcast({ type: 'divisionDeleted', id }));
+orch.on('rules', (rules) => broadcast({ type: 'rules', rules }));
+orch.on('memo', (memo) => broadcast({ type: 'memo', memo }));
+setInterval(() => {
+  for (const res of clients) res.write(': ping\n\n');
+}, 25000);
+
+// ---------- validasi ----------
+function cleanDivision(b, partial = false) {
+  const str = (v, max) => String(v ?? '').trim().slice(0, max);
+  const out = {};
+  const req = (k) => !partial || b[k] !== undefined;
+  if (req('name')) {
+    out.name = str(b.name, 40);
+    if (!out.name) throw Object.assign(new Error('Nama divisi wajib diisi'), { status: 400 });
+  }
+  if (req('niche')) {
+    out.niche = str(b.niche, 400);
+    if (!out.niche) throw Object.assign(new Error('Deskripsi niche wajib diisi'), { status: 400 });
+  }
+  if (req('audience')) out.audience = str(b.audience, 200);
+  if (req('language')) out.language = str(b.language, 40) || 'Indonesia';
+  if (req('format')) out.format = b.format === '16:9' ? '16:9' : '9:16';
+  if (req('duration')) out.duration = Math.min(600, Math.max(10, parseInt(b.duration, 10) || 45));
+  if (req('style')) out.style = str(b.style, 200);
+  if (req('notes')) out.notes = str(b.notes, 800);
+  if (req('channel')) out.channel = str(b.channel, 200);
+  if (req('color')) out.color = /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#6366f1';
+  return out;
+}
+
+function cleanRule(b, partial = false) {
+  const out = {};
+  if (!partial || b.type !== undefined) out.type = b.type === 'dont' ? 'dont' : 'do';
+  if (!partial || b.text !== undefined) {
+    out.text = String(b.text ?? '').trim().slice(0, 500);
+    if (!out.text) throw Object.assign(new Error('Isi aturan wajib diisi'), { status: 400 });
+  }
+  if (!partial || b.scope !== undefined) {
+    const sc = String(b.scope || 'all');
+    if (sc !== 'all' && !store.division(sc)) throw Object.assign(new Error('Divisi untuk aturan ini tidak ditemukan'), { status: 400 });
+    out.scope = sc;
+  }
+  if (b.active !== undefined) out.active = !!b.active;
+  return out;
+}
+
+// ---------- router ----------
+const PUBLIC_DIR = path.join(cfg.root, 'public');
+
+async function handle(req, res) {
+  const u = new URL(req.url, 'http://x');
+  const p = u.pathname;
+  // X-Forwarded-For hanya dipercaya jika request datang dari proxy lokal (nginx).
+  const remote = req.socket.remoteAddress || '';
+  const fromLocalProxy = /^(127\.|::1$|::ffff:127\.)/.test(remote);
+  const ip = (fromLocalProxy && req.headers['x-forwarded-for']?.split(',')[0].trim()) || remote;
+
+  // API tanpa login
+  if (p === '/api/login' && req.method === 'POST') {
+    if (rateLimited(ip)) return send(res, 429, { error: 'Terlalu banyak percobaan. Tunggu 15 menit.' });
+    const b = await readJson(req);
+    if (!cfg.accessToken || safeEqual(b.token || '', cfg.accessToken)) {
+      const flags = ['HttpOnly', 'SameSite=Strict', 'Path=/', 'Max-Age=2592000'];
+      if (cfg.cookieSecure) flags.push('Secure');
+      return send(res, 200, { ok: true }, { 'Set-Cookie': `kd_session=${SESSION}; ${flags.join('; ')}` });
+    }
+    return send(res, 401, { error: 'Token salah' });
+  }
+  if (p === '/api/logout' && req.method === 'POST') {
+    return send(res, 200, { ok: true }, { 'Set-Cookie': 'kd_session=; Path=/; Max-Age=0' });
+  }
+
+  if (p.startsWith('/api/')) {
+    if (!authed(req)) return send(res, 401, { error: 'Belum login' });
+
+    if (p === '/api/me') return send(res, 200, { ok: true, mode, auth: !!cfg.accessToken });
+    if (p === '/api/state') return send(res, 200, snapshot());
+
+    if (p === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      res.write(`data: ${JSON.stringify({ type: 'snapshot', state: snapshot() })}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+      return;
+    }
+
+    // divisi
+    if (p === '/api/divisions' && req.method === 'POST') {
+      const div = orch.createDivision(cleanDivision(await readJson(req)));
+      return send(res, 201, div);
+    }
+    let m = p.match(/^\/api\/divisions\/([a-f0-9]+)$/);
+    if (m && req.method === 'PUT') {
+      const div = orch.updateDivision(m[1], cleanDivision(await readJson(req), true));
+      return div ? send(res, 200, div) : send(res, 404, { error: 'Divisi tidak ditemukan' });
+    }
+    const sm = p.match(/^\/api\/divisions\/([a-f0-9]+)\/staff\/([a-z]+)$/);
+    if (sm && req.method === 'PUT') {
+      if (!STAGES.some((s) => s.id === sm[2])) return send(res, 400, { error: 'Tahap tidak dikenal' });
+      const b = await readJson(req);
+      const div = orch.setStaffNote(sm[1], sm[2], String(b.text || '').trim().slice(0, 1500));
+      return div ? send(res, 200, div) : send(res, 404, { error: 'Divisi tidak ditemukan' });
+    }
+    if (m && req.method === 'DELETE') {
+      return orch.deleteDivision(m[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'Divisi tidak ditemukan' });
+    }
+
+    // aturan CEO
+    if (p === '/api/rules' && req.method === 'POST') return send(res, 201, orch.createRule(cleanRule(await readJson(req))));
+    const rm = p.match(/^\/api\/rules\/([a-f0-9]+)$/);
+    if (rm && req.method === 'PUT') {
+      const r = orch.updateRule(rm[1], cleanRule(await readJson(req), true));
+      return r ? send(res, 200, r) : send(res, 404, { error: 'Aturan tidak ditemukan' });
+    }
+    if (rm && req.method === 'DELETE') return orch.deleteRule(rm[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'Aturan tidak ditemukan' });
+
+    // job
+    if (p === '/api/jobs' && req.method === 'POST') {
+      const b = await readJson(req);
+      const count = Math.min(10, Math.max(1, parseInt(b.count, 10) || 1));
+      const jobs = orch.createJobs(String(b.divisionId || ''), String(b.topic || '').trim().slice(0, 600), count);
+      return send(res, 201, { jobs: jobs.map((j) => publicJob(j)) });
+    }
+    const dm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/directives(?:\/([a-f0-9]+))?$/);
+    if (dm && req.method === 'POST' && !dm[2]) {
+      const b = await readJson(req);
+      const text = String(b.text || '').trim().slice(0, 1500);
+      if (!text && !b.redo) return send(res, 400, { error: 'Arahan masih kosong' });
+      const job = orch.addDirective(dm[1], String(b.stage || ''), text, !!b.redo);
+      return job ? send(res, 200, publicJob(job)) : send(res, 404, { error: 'Job tidak ditemukan' });
+    }
+    if (dm && dm[2] && req.method === 'DELETE') {
+      const job = orch.removeDirective(dm[1], dm[2]);
+      return job ? send(res, 200, publicJob(job)) : send(res, 404, { error: 'Tidak ditemukan' });
+    }
+    m = p.match(/^\/api\/jobs\/([a-f0-9]+)(?:\/(cancel|retry|log|files\/(.+)))?$/);
+    if (m) {
+      const job = store.job(m[1]);
+      if (!job) return send(res, 404, { error: 'Job tidak ditemukan' });
+      const action = m[2];
+      if (!action && req.method === 'GET') return send(res, 200, publicJob(job, true));
+      if (!action && req.method === 'DELETE') {
+        orch.removeJob(job.id);
+        return send(res, 200, { ok: true });
+      }
+      if (action === 'cancel' && req.method === 'POST') return send(res, 200, publicJob(orch.cancel(job.id)));
+      if (action === 'retry' && req.method === 'POST') {
+        const j = orch.retry(job.id);
+        return j ? send(res, 200, publicJob(j)) : send(res, 409, { error: 'Job ini tidak bisa diulang' });
+      }
+      if (action === 'log' && req.method === 'GET') {
+        const f = path.join(job.dir, 'log.txt');
+        if (!fs.existsSync(f)) return send(res, 200, '');
+        const st = fs.statSync(f);
+        const start = Math.max(0, st.size - 300 * 1024);
+        const buf = Buffer.alloc(st.size - start);
+        const fd = fs.openSync(f, 'r');
+        fs.readSync(fd, buf, 0, buf.length, start);
+        fs.closeSync(fd);
+        return send(res, 200, buf.toString('utf8'));
+      }
+      if (m[3] && (req.method === 'GET' || req.method === 'HEAD')) {
+        const name = decodeURIComponent(m[3]);
+        if (name.includes('/') || name.includes('\\') || name.startsWith('.')) return send(res, 400, 'Nama file tidak valid');
+        const file = path.join(job.dir, name);
+        if (path.dirname(file) !== path.resolve(job.dir)) return send(res, 400, 'Nama file tidak valid');
+        const dl = u.searchParams.get('download') ? { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` } : {};
+        return serveFile(req, res, file, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...dl });
+      }
+    }
+    return send(res, 404, { error: 'Tidak ditemukan' });
+  }
+
+  // file statis
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Metode tidak didukung');
+  const rel = p === '/' ? 'index.html' : p.replace(/^\/+/, '');
+  const file = path.resolve(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 400, 'Path tidak valid');
+  serveFile(req, res, file, { 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+}
+
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((e) => {
+    if (!res.headersSent) send(res, e.status || 500, { error: e.message || 'Kesalahan server' });
+    if (!e.status) console.error(e);
+  });
+});
+server.requestTimeout = 0; // SSE berjalan lama
+
+server.listen(cfg.port, cfg.host, () => {
+  console.log(`Kantor Digital berjalan di http://${cfg.host}:${cfg.port}  (mode: ${mode})`);
+  if (!cfg.accessToken) console.warn('[peringatan] Tanpa login (ALLOW_NO_AUTH=1). Jangan dipakai di internet.');
+});
+
+function shutdown() {
+  console.log('Menyimpan dan mematikan…');
+  for (const id of orch.running.keys()) orch.cancel(id);
+  store.flush();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
