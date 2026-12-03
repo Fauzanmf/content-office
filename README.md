@@ -141,6 +141,21 @@ Setelah HTTPS aktif, isi `COOKIE_SECURE=1` di `.env`, lalu `sudo systemctl resta
 
 Semua hasil tersimpan di `data/jobs/<divisi>/<tanggal-id>/`.
 
+### Ruang Server, Asisten, dan papan reklame
+- **🖥️ Ruang Server** (sudut belakang gedung, atau tab **Server**) menampilkan CPU, RAM, swap, disk, dan load. Ruangan ini juga memisahkan beban **kantor** (server, agen Claude, render, ffmpeg) dari **proses lain** di mesin yang sama, sehingga terlihat apakah kantor mengganggu service lain. Peringatan muncul jika RAM/swap/disk hampir penuh atau CPU penuh terus-menerus.
+- **Pemakaian Claude per sesi:** setiap tahap staf dan setiap pertanyaan ke asisten dicatat (token masuk/keluar/cache, langkah, durasi, model, estimasi biaya), lengkap dengan rekap harian dan tanggal berakhirnya login Claude Code.
+- **🤖 Asisten CEO** (karakter ungu di Ruang CEO, atau tab **Asisten**) bisa diajak berdiskusi tentang apa pun di kantor. Ia membaca ringkasan kantor dan berkas video. Ia berjalan **hanya dengan alat baca** (`--restricted --tools Read,Glob,Grep --strict-mcp-config`), terbatas di folder data, dan tidak bisa mengubah apa pun.
+- **Papan reklame digital** di belakang gedung menampilkan nama perusahaan dan slogan. Ubah lewat **Ruang CEO → Identitas perusahaan**, atau klik papannya.
+
+Pengaturan tambahan di `.env` (semuanya opsional):
+```
+MONITOR_SERVICES=nginx,mysql   # service systemd lain di VPS yang ikut dipantau (Linux)
+MONITOR_INTERVAL_SEC=5         # interval sampel Ruang Server
+ASSISTANT_MODEL=               # model khusus asisten, misal claude-sonnet-5-5 agar lebih hemat
+TIMEOUT_ASSISTANT_MIN=6
+MAX_TURNS_ASSISTANT=20
+```
+
 ## 4. Yang perlu diketahui
 - **Waktu & kuota:** satu film Lemo-Opuscar bisa makan 30–60 menit dan banyak token. Langganan Claude punya batas pemakaian. Jika batas tercapai, tahap akan gagal dan bisa diulang nanti. Angka "≈ $" di panel adalah estimasi dari Claude Code, bukan tagihan.
 - **VPS kecil:** default-nya hanya satu tahap Studio dan maksimal dua tahap berjalan bersamaan. Untuk VPS 2 GB, isi `MAX_TOTAL_CONCURRENCY=1`. Pekerjaan lain menunggu giliran (ikon ⏳).

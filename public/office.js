@@ -103,6 +103,25 @@
     selectStaff(key) {
       this.selectedStaff = key;
     }
+    setMonitor(m) {
+      this.monitor = m || null;
+    }
+    setUsage(usage) {
+      this.usage = usage || null;
+    }
+    setSettings(s) {
+      this.settings = s || null;
+    }
+    setAssistant(a) {
+      const prev = this.assistant;
+      this.assistant = a || null;
+      // Jawaban baru masuk → asisten memberi tahu.
+      const last = a && a.messages && a.messages[a.messages.length - 1];
+      const prevLast = prev && prev.messages && prev.messages[prev.messages.length - 1];
+      if (prev && last && last.role === 'assistant' && (!prevLast || prevLast.id !== last.id)) {
+        this.assistantNews = { text: last.error ? '⚠️ Maaf, ada kendala' : '✅ Jawaban saya sudah siap', until: this.t + 5 };
+      }
+    }
 
     // Memo terbang dari meja CEO ke staf, lalu staf menjawab.
     memo({ divisionId, stage, kind }) {
@@ -118,11 +137,12 @@
     }
 
     _layout() {
-      // Ruang CEO di tengah; divisi mengelilinginya (yang terdekat diisi lebih dulu).
-      const ring = [[1, 0], [0, 1], [2, 1], [1, 2], [0, 0], [2, 0], [0, 2], [2, 2]];
+      // Ruang CEO di tengah, Ruang Server di sudut belakang; divisi mengelilinginya (yang terdekat diisi lebih dulu).
+      const ring = [[1, 0], [0, 1], [2, 1], [1, 2], [2, 0], [0, 2], [2, 2]];
       const slot = (i) => (i < ring.length ? ring[i] : [(i - ring.length) % 3, 3 + Math.floor((i - ring.length) / 3)]);
       const at = ([c, r]) => ({ ox: c * (RW + GAP), oy: r * (RD + GAP) });
       this.ceo = { ...at([1, 1]), ceo: true, color: '#ca8a04' };
+      this.server = { ...at([0, 0]), server: true, color: '#06b6d4' };
       this.rooms = this.divisions.map((d, i) => ({
         div: d,
         ...at(slot(i)),
@@ -130,12 +150,15 @@
       }));
       this.roomById = new Map(this.rooms.map((r) => [r.div.id, r]));
       // Batas gedung (pelat lantai) dan taman di sekitarnya.
-      const all = [this.ceo, ...this.rooms];
+      const all = [this.ceo, this.server, ...this.rooms];
       const x0 = Math.min(...all.map((r) => r.ox)) - 1.5;
       const y0 = Math.min(...all.map((r) => r.oy)) - 1.5;
       const x1 = Math.max(...all.map((r) => r.ox + RW)) + 1.5;
       const y1 = Math.max(...all.map((r) => r.oy + RD)) + 1.5;
       this.building = { x0, y0, x1, y1 };
+      // Papan reklame digital berdiri di belakang gedung, menghadap ke depan.
+      const bw = Math.min(14, Math.max(9, (x1 - x0) * 0.42));
+      this.billboard = { x: (x0 + x1) / 2 - bw / 2, y: y0 - 4.5, w: bw, z: WALL_H + 52, h: 118 };
       this._makeGarden();
     }
 
@@ -304,7 +327,8 @@
       if (!rooms && this.building) {
         // Seluruh gedung + sedikit taman di sekelilingnya.
         const { x0, y0, x1, y1 } = this.building;
-        const pts = [P(x0 - 3, y0 - 3, WALL_H + 60), P(x1 + 3, y0 - 3, WALL_H + 60), P(x0 - 3, y1 + 3, 0), P(x1 + 3, y1 + 3, 0)];
+        const bb = this.billboard;
+        const pts = [P(x0 - 3, y0 - 3, WALL_H + 60), P(x1 + 3, y0 - 3, WALL_H + 60), P(x0 - 3, y1 + 3, 0), P(x1 + 3, y1 + 3, 0), P(bb.x, bb.y, bb.z + bb.h + 16), P(bb.x + bb.w, bb.y, bb.z + bb.h + 16)];
         b = { minX: Math.min(...pts.map((p) => p.x)), maxX: Math.max(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxY: Math.max(...pts.map((p) => p.y)) };
       } else {
         rooms = rooms || [];
@@ -324,6 +348,12 @@
       if (!this.ceo) return;
       this.userMoved = true;
       this.fit([this.ceo]);
+    }
+
+    focusServer() {
+      if (!this.server) return;
+      this.userMoved = true;
+      this.fit([this.server]);
     }
 
     focusDivision(id) {
@@ -392,9 +422,10 @@
         jobsByDiv.get(j.divisionId).push(j);
       }
 
-      const order = [this.ceo, ...this.rooms].sort((a, b) => a.ox + a.oy - (b.ox + b.oy));
+      const order = [this.ceo, this.server, ...this.rooms].sort((a, b) => a.ox + a.oy - (b.ox + b.oy));
       for (const room of order) {
         if (room.ceo) this._drawCeoRoom(room, overlays);
+        else if (room.server) this._drawServerRoom(room, overlays);
         else this._drawRoom(room, jobsByDiv.get(room.div.id) || [], hidden, overlays);
       }
       this._drawTrees(false);
@@ -450,6 +481,7 @@
       this.poly([P(x1, my - 1), P(x1 + 30, my - 1), P(x1 + 30, my + 1), P(x1, my + 1)], '#e7d7b1');
       this.poly([P(x1, my - 1.15), P(x1 + 30, my - 1.15), P(x1 + 30, my - 1), P(x1, my - 1)], '#cdbb8f');
       this._drawTrees(true);
+      this._drawBillboard();
       // Pelat lantai gedung
       this.box(x0, y0, -14, x1 - x0, y1 - y0, 14, '#94a3b8', { top: '#d6dde6', faceX: '#7c8a9c', faceY: '#a3b0c0' });
       // Dinding kaca gedung (sisi belakang)
@@ -593,6 +625,54 @@
           if (Math.random() < 0.08) this.particles.push({ x: p.x, y: p.y - 60, vx: (Math.random() - 0.5) * 30, vy: -25, life: 1.2, max: 1.2, text: '📜', size: 11 });
         }
       });
+      // Asisten CEO: berdiri di samping meja dengan tablet; orb hologram berputar saat berpikir.
+      add(7.6 + 3.3, () => {
+        const a = this.assistant;
+        const busy = !!(a && a.busy);
+        const p = W(7.6, 3.3, 0);
+        const bob = Math.sin(t * (busy ? 6 : 2) + 1) * (busy ? 1 : 0.6);
+        this._person(p.x, p.y, { shirt: '#7c3aed', hair: '#312e81', skin: '#f1c27d', back: false, bob, walking: false });
+        // tablet
+        c.fillStyle = '#0f172a';
+        c.fillRect(p.x + 3, p.y - 25 + bob, 8, 10);
+        c.fillStyle = busy && Math.sin(t * 8) > 0 ? '#c4b5fd' : '#8b5cf6';
+        c.fillRect(p.x + 4, p.y - 24 + bob, 6, 8);
+        // orb hologram
+        const oy2 = p.y - 55 + Math.sin(t * 2) * 2;
+        const glow = c.createRadialGradient(p.x, oy2, 1, p.x, oy2, 11);
+        glow.addColorStop(0, 'rgba(196,181,253,0.95)');
+        glow.addColorStop(1, 'rgba(139,92,246,0)');
+        c.fillStyle = glow;
+        c.beginPath();
+        c.arc(p.x, oy2, 11, 0, Math.PI * 2);
+        c.fill();
+        if (busy) {
+          for (let k = 0; k < 3; k++) {
+            const ang = t * 4 + (k * Math.PI * 2) / 3;
+            c.fillStyle = '#ede9fe';
+            c.beginPath();
+            c.arc(p.x + Math.cos(ang) * 8, oy2 + Math.sin(ang) * 3, 1.6, 0, Math.PI * 2);
+            c.fill();
+          }
+        }
+        const sp = this.toScreen(p.x, p.y - 46);
+        this.hits.push({ x: sp.x, y: sp.y + 20, r: 24, assistant: true });
+        if (busy) {
+          const act = (a.activity || '💭 Berpikir…').replace(/\s+/g, ' ');
+          overlays.push({ prio: 3, draw: () => this._tag(sp.x, sp.y - 22, act.length > 44 ? act.slice(0, 43) + '…' : act, true) });
+        } else if (this.assistantNews && t < this.assistantNews.until) {
+          const txt = this.assistantNews.text;
+          overlays.push({ prio: 3, draw: () => this._tag(sp.x, sp.y - 22, txt, true) });
+        } else {
+          let ib = this._asstIdle;
+          if (!ib || t > ib.until + 14) {
+            const msgs = ['💬 Ada yang ingin dibahas?', '📊 Mau saya analisis?', '💡 Butuh saran?', '☕'];
+            ib = this._asstIdle = { start: t + 3, until: t + 6, text: msgs[Math.floor(Math.random() * msgs.length)] };
+          }
+          if (t >= ib.start && t <= ib.until) overlays.push({ prio: 1, draw: () => this._tag(sp.x + 6, sp.y - 18, ib.text, true) });
+        }
+        if (this.cam.zoom > 0.75) overlays.push({ prio: 0, draw: () => this._tag(sp.x, sp.y + 64, '🤖 Asisten') });
+      });
       objs.sort((a, b) => a.depth - b.depth);
       for (const o of objs) o.fn();
 
@@ -612,6 +692,372 @@
       }
       const corners = [W(0, 0), W(RW, 0), W(RW, RD), W(0, RD)].map((q) => this.toScreen(q.x, q.y));
       this.hits.push({ poly: corners, ceo: true });
+    }
+
+    // ---------- papan reklame digital ----------
+    _ledPattern() {
+      if (this._led) return this._led;
+      const oc = document.createElement('canvas');
+      oc.width = 3;
+      oc.height = 3;
+      const g = oc.getContext('2d');
+      g.fillStyle = 'rgba(0,0,0,0.38)';
+      g.fillRect(0, 0, 3, 3);
+      g.clearRect(0, 0, 2, 2);
+      this._led = this.ctx.createPattern(oc, 'repeat');
+      return this._led;
+    }
+
+    // Gambar di bidang dinding yang sejajar sumbu x (menghadap ke depan): koordinat lokal dalam px,
+    // 1 tile = 32 px ke kanan, z ke bawah. fn(ctx, lebar, tinggi).
+    _plane(x, y, zTop, wTiles, h, fn) {
+      const c = this.ctx;
+      const o = P(x, y, zTop);
+      c.save();
+      c.transform(1, 0.5, 0, 1, o.x, o.y);
+      fn(c, wTiles * 32, h);
+      c.restore();
+    }
+
+    _drawBillboard() {
+      const c = this.ctx;
+      const bb = this.billboard;
+      if (!bb) return;
+      const co = (this.settings && this.settings.company) || { name: 'Kantor Digital', tagline: '', color: '#22d3ee' };
+      const col = /^#[0-9a-f]{6}$/i.test(co.color || '') ? co.color : '#22d3ee';
+      const t = this.t;
+      // Tiang & rangka
+      for (const px of [bb.x + bb.w * 0.22, bb.x + bb.w * 0.78 - 0.45]) this.box(px, bb.y - 0.1, 0, 0.45, 0.45, bb.z, '#64748b', { top: '#94a3b8' });
+      this.box(bb.x + bb.w * 0.15, bb.y - 0.05, bb.z - 14, bb.w * 0.7, 0.35, 6, '#475569');
+      this.box(bb.x - 0.25, bb.y, bb.z - 8, bb.w + 0.5, 0.5, bb.h + 16, '#0f172a', { top: '#334155', faceX: '#111827', faceY: '#1e293b' });
+      const done = this.jobs.filter((j) => j.status === 'done').length;
+      const running = this.jobs.filter((j) => j.status === 'running').length;
+      this._plane(bb.x, bb.y + 0.51, bb.z + bb.h, bb.w, bb.h, (g, W, H) => {
+        // Latar layar
+        const bg = g.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0, '#020617');
+        bg.addColorStop(1, shade(col, -0.82));
+        g.fillStyle = bg;
+        g.fillRect(0, 0, W, H);
+        // Garis atas: status
+        g.fillStyle = shade(col, -0.6);
+        g.fillRect(0, 0, W, 14);
+        g.font = '700 8px system-ui, sans-serif';
+        g.textAlign = 'left';
+        g.fillStyle = Math.sin(t * 4) > 0 ? '#ef4444' : '#7f1d1d';
+        g.beginPath();
+        g.arc(9, 7, 3, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#e2e8f0';
+        g.fillText('ON AIR', 16, 10);
+        g.textAlign = 'right';
+        g.fillText(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), W - 8, 10);
+        // Nama perusahaan (ukuran menyesuaikan panjang)
+        let fs = 56;
+        g.font = `800 ${fs}px system-ui, sans-serif`;
+        while (fs > 16 && g.measureText(co.name).width > W - 28) {
+          fs -= 2;
+          g.font = `800 ${fs}px system-ui, sans-serif`;
+        }
+        g.textAlign = 'center';
+        g.shadowColor = col;
+        g.shadowBlur = 12 + Math.sin(t * 2) * 5;
+        const tg = g.createLinearGradient(0, 30, 0, 30 + fs);
+        tg.addColorStop(0, shade(col, 0.65));
+        tg.addColorStop(1, col);
+        g.fillStyle = tg;
+        g.fillText(co.name, W / 2, 20 + (H - 44) / 2 + fs * 0.36);
+        g.shadowBlur = 0;
+        // Teks berjalan: slogan + angka kantor
+        const ticker = `${co.tagline ? co.tagline + '     •     ' : ''}✔ ${done} video selesai     •     ⚙️ ${running} sedang dikerjakan     •     🏷️ ${this.divisions.length} divisi     •     `;
+        g.font = '600 12px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+        const tw = g.measureText(ticker).width;
+        g.save();
+        g.beginPath();
+        g.rect(0, H - 22, W, 22);
+        g.clip();
+        g.fillStyle = 'rgba(0,0,0,.45)';
+        g.fillRect(0, H - 22, W, 22);
+        g.fillStyle = shade(col, 0.5);
+        g.textAlign = 'left';
+        const off = (t * 40) % tw;
+        for (let x = -off; x < W; x += tw) g.fillText(ticker, x, H - 7);
+        g.restore();
+        // Kilau lewat sesekali
+        const k = (t % 7) / 7;
+        if (k < 0.25) {
+          const sx = -60 + (k / 0.25) * (W + 120);
+          const sg = g.createLinearGradient(sx - 30, 0, sx + 30, 0);
+          sg.addColorStop(0, 'rgba(255,255,255,0)');
+          sg.addColorStop(0.5, 'rgba(255,255,255,0.18)');
+          sg.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = sg;
+          g.fillRect(0, 0, W, H);
+        }
+        // Titik LED
+        g.fillStyle = this._ledPattern();
+        g.fillRect(0, 0, W, H);
+      });
+      // Lampu sorot di bawah layar
+      for (const fx of [0.25, 0.75]) {
+        const lp = P(bb.x + bb.w * fx, bb.y + 0.6, bb.z - 8);
+        const lg = c.createRadialGradient(lp.x, lp.y, 2, lp.x, lp.y - 40, 70);
+        lg.addColorStop(0, 'rgba(255,255,220,0.35)');
+        lg.addColorStop(1, 'rgba(255,255,220,0)');
+        c.fillStyle = lg;
+        c.beginPath();
+        c.moveTo(lp.x, lp.y);
+        c.lineTo(lp.x - 60, lp.y - 90);
+        c.lineTo(lp.x + 60, lp.y - 60);
+        c.closePath();
+        c.fill();
+        c.fillStyle = '#334155';
+        c.fillRect(lp.x - 4, lp.y - 2, 8, 4);
+      }
+      const ys = bb.y + 0.51;
+      const corners = [P(bb.x, ys, bb.z), P(bb.x + bb.w, ys, bb.z), P(bb.x + bb.w, ys, bb.z + bb.h), P(bb.x, ys, bb.z + bb.h)].map((q) => this.toScreen(q.x, q.y));
+      this.hits.push({ poly: corners, billboard: true });
+    }
+
+    // ---------- Ruang Server ----------
+    _drawServerRoom(room, overlays) {
+      const c = this.ctx;
+      const { ox, oy } = room;
+      const t = this.t;
+      const W = (x, y, z) => P(ox + x, oy + y, z);
+      const m = this.monitor;
+      const bad = m ? m.warnings.some((w) => w.level === 'bad') : false;
+      const warn = m ? m.warnings.length > 0 : false;
+      const lvl = (v) => (v >= 90 ? '#ef4444' : v >= 75 ? '#f59e0b' : '#22c55e');
+
+      // Lantai panggung (raised floor) dengan kisi
+      for (let x = 0; x < RW; x++) {
+        for (let y = 0; y < RD; y++) {
+          const aisle = y === 3 || y === 6;
+          this.poly([W(x, y), W(x + 1, y), W(x + 1, y + 1), W(x, y + 1)], aisle ? '#2b3b57' : (x + y) % 2 ? '#1f2a3d' : '#233048', '#31476a');
+        }
+      }
+      // Dinding gelap dengan aksen cyan
+      this.box(ox - 0.25, oy - 0.25, 0, RW + 0.25, 0.25, WALL_H, '#1e293b', { faceY: '#273449', top: '#0891b2' });
+      this.box(ox - 0.25, oy, 0, 0.25, RD, WALL_H, '#1e293b', { faceX: '#1b2536', top: '#0891b2' });
+      this.poly([W(0, 0, 0), W(RW, 0, 0), W(RW, 0, 6), W(0, 0, 6)], bad ? (Math.sin(t * 6) > 0 ? '#ef4444' : '#7f1d1d') : '#06b6d4');
+      this.poly([W(0, 0, 0), W(0, RD, 0), W(0, RD, 6), W(0, 0, 6)], bad ? '#991b1b' : '#0e7490');
+
+      // Dasbor server di dinding belakang
+      const hist = (m && m.history) || { cpu: [], kantorCpu: [], mem: [] };
+      this._plane(ox + 0.5, oy + 0.02, 80, 5.6, 56, (g, Wd, H) => {
+        g.fillStyle = '#020617';
+        g.fillRect(0, 0, Wd, H);
+        g.strokeStyle = '#0e7490';
+        g.lineWidth = 1;
+        g.strokeRect(0.5, 0.5, Wd - 1, H - 1);
+        g.font = '700 7px system-ui, sans-serif';
+        g.textAlign = 'left';
+        g.fillStyle = '#67e8f9';
+        g.fillText('SERVER', 5, 9);
+        g.fillStyle = bad ? '#ef4444' : warn ? '#f59e0b' : '#22c55e';
+        g.beginPath();
+        g.arc(Wd - 7, 6, 2.5, 0, Math.PI * 2);
+        g.fill();
+        const rows = m
+          ? [['CPU', m.cpu], ['RAM', m.mem.pct], ['SWAP', m.swap.pct], ['DISK', m.disk.pct]]
+          : [['CPU', 0], ['RAM', 0], ['SWAP', 0], ['DISK', 0]];
+        const bw = Wd * 0.42;
+        rows.forEach(([lab, v], i) => {
+          const y = 14 + i * 10;
+          g.fillStyle = '#94a3b8';
+          g.font = '6px system-ui, sans-serif';
+          g.fillText(lab, 5, y + 6);
+          g.fillStyle = '#1e293b';
+          g.fillRect(26, y, bw - 26, 7);
+          g.fillStyle = lvl(v);
+          g.fillRect(26, y, ((bw - 26) * Math.min(100, v)) / 100, 7);
+          g.fillStyle = '#e2e8f0';
+          g.fillText(`${Math.round(v)}%`, bw + 3, y + 6);
+        });
+        // Grafik CPU: total (putih) vs kantor (cyan)
+        const gx = bw + 22;
+        const gw = Wd - gx - 5;
+        const gy = 12;
+        const gh = H - 18;
+        g.fillStyle = '#0b1220';
+        g.fillRect(gx, gy, gw, gh);
+        const line = (arr, color) => {
+          if (arr.length < 2) return;
+          g.strokeStyle = color;
+          g.lineWidth = 1;
+          g.beginPath();
+          arr.forEach((v, i) => {
+            const px = gx + (i / (arr.length - 1)) * gw;
+            const py = gy + gh - (Math.min(100, v) / 100) * gh;
+            i ? g.lineTo(px, py) : g.moveTo(px, py);
+          });
+          g.stroke();
+        };
+        line(hist.cpu, '#e2e8f0');
+        line(hist.kantorCpu, '#22d3ee');
+        g.font = '5px system-ui, sans-serif';
+        g.fillStyle = '#e2e8f0';
+        g.fillText('total', gx + 2, gy + 6);
+        g.fillStyle = '#22d3ee';
+        g.fillText('kantor', gx + 16, gy + 6);
+      });
+
+      // Layar sesi Claude
+      const runningJobs = this.jobs.filter((j) => j.status === 'running').length;
+      const asstBusy = !!(this.assistant && this.assistant.busy);
+      const today = (this.usage && this.usage.today) || {};
+      this._plane(ox + 6.5, oy + 0.02, 74, 3.2, 42, (g, Wd, H) => {
+        g.fillStyle = '#1e1033';
+        g.fillRect(0, 0, Wd, H);
+        g.strokeStyle = '#7c3aed';
+        g.strokeRect(0.5, 0.5, Wd - 1, H - 1);
+        g.textAlign = 'left';
+        g.font = '700 7px system-ui, sans-serif';
+        g.fillStyle = '#c4b5fd';
+        g.fillText('CLAUDE', 5, 9);
+        const n = runningJobs + (asstBusy ? 1 : 0);
+        g.font = '800 14px system-ui, sans-serif';
+        g.fillStyle = n ? '#f5f3ff' : '#6b7280';
+        g.fillText(String(n), 5, 26);
+        g.font = '6px system-ui, sans-serif';
+        g.fillStyle = '#a78bfa';
+        g.fillText('sesi aktif', 5 + g.measureText(String(n)).width * 2.4 + 4, 25);
+        g.fillStyle = '#ddd6fe';
+        const tok = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}jt` : v >= 1e3 ? `${Math.round(v / 1e3)}rb` : String(v || 0));
+        g.fillText(`hari ini ${today.sessions || 0} sesi · ≈$${(today.costUsd || 0).toFixed(2)}`, 5, 34);
+        g.fillText(`token keluar ${tok(today.outputTokens)}`, 5, 40);
+        if (n) {
+          g.fillStyle = Math.sin(t * 5) > 0 ? '#a78bfa' : '#4c1d95';
+          g.fillRect(Wd - 9, 4, 4, 4);
+        }
+      });
+
+      const objs = [];
+      const add = (depth, fn) => objs.push({ depth, fn });
+
+      // Rak server: baris belakang = beban kantor (LED cyan), baris depan = service lain (LED hijau).
+      const kantorLoad = m ? Math.min(1, m.kantor.cpu / 60) : 0;
+      const otherLoad = m ? Math.min(1, m.others.cpu / 60) : 0;
+      const rack = (rx, ry, i, load, onColor) => {
+        add(rx + 0.45 + ry + 0.4, () => {
+          this.box(ox + rx, oy + ry, 0, 0.85, 0.8, 64, '#111827', { top: '#1f2937', faceY: '#0b1220', faceX: '#111827' });
+          for (let k = 0; k < 9; k++) {
+            const z = 8 + k * 6.3;
+            for (let s = 0; s < 3; s++) {
+              const seed = i * 13.7 + k * 5.3 + s * 2.1;
+              const on = Math.sin(t * (2 + load * 14) + seed) > 0.75 - load * 1.2;
+              let col2 = on ? onColor : '#1e293b';
+              if (bad && on && (k + s + i) % 5 === 0) col2 = '#ef4444';
+              else if (warn && on && (k + s + i) % 7 === 0) col2 = '#f59e0b';
+              const p = W(rx + 0.12 + s * 0.12, ry + 0.81, z);
+              c.fillStyle = col2;
+              c.fillRect(p.x - 1, p.y - 1, 2, 2);
+            }
+            const q1 = W(rx + 0.5, ry + 0.81, z);
+            const q2 = W(rx + 0.75, ry + 0.81, z);
+            c.strokeStyle = '#334155';
+            c.lineWidth = 1;
+            c.beginPath();
+            c.moveTo(q1.x, q1.y);
+            c.lineTo(q2.x, q2.y);
+            c.stroke();
+          }
+          if (bad) {
+            const b = W(rx + 0.42, ry + 0.4, 66);
+            c.fillStyle = Math.sin(t * 8 + i) > 0 ? '#ef4444' : '#7f1d1d';
+            c.beginPath();
+            c.arc(b.x, b.y - 2, 2.5, 0, Math.PI * 2);
+            c.fill();
+          }
+        });
+      };
+      for (let i = 0; i < 5; i++) rack(0.9 + i * 0.95, 1.9, i, kantorLoad, '#22d3ee');
+      for (let i = 0; i < 5; i++) rack(0.9 + i * 0.95, 4.3, i + 5, otherLoad, '#4ade80');
+
+      // UPS
+      add(0.45 + 6.7, () => {
+        this.box(ox + 0.15, oy + 5.9, 0, 0.6, 1.6, 30, '#0f172a', { top: '#1e293b' });
+        const p = W(0.76, 6.7, 22);
+        c.fillStyle = '#22c55e';
+        c.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+      });
+      // Pendingin ruangan
+      add(9.2 + 6.4, () => {
+        this.box(ox + 8.7, oy + 5.4, 0, 1.0, 2.0, 62, '#e2e8f0', { top: '#f8fafc', faceX: '#cbd5e1', faceY: '#e2e8f0' });
+        c.strokeStyle = '#94a3b8';
+        c.lineWidth = 1;
+        for (let k = 0; k < 8; k++) {
+          const a = W(9.71, 5.6, 14 + k * 5);
+          const b = W(9.71, 7.2, 14 + k * 5);
+          c.beginPath();
+          c.moveTo(a.x, a.y);
+          c.lineTo(b.x, b.y);
+          c.stroke();
+        }
+        if (Math.random() < 0.04) {
+          const p = W(8.6, 6.4, 40);
+          this.particles.push({ x: p.x, y: p.y, vx: -18 - Math.random() * 10, vy: 4, life: 1.6, max: 1.6, text: '❄️', size: 9 });
+        }
+      });
+      // Meja teknisi + 3 monitor
+      add(8.2 + 2.4, () => {
+        this.box(ox + 6.9, oy + 2.0, 0, 2.6, 0.8, 22, '#334155', { top: '#475569' });
+        [7.05, 7.9, 8.75].forEach((mx, i) => {
+          const scr = bad ? (Math.sin(t * 6) > 0 ? '#ef4444' : '#7f1d1d') : i === 1 ? '#22d3ee' : i === 2 ? '#a78bfa' : '#4ade80';
+          this.box(ox + mx, oy + 2.1, 22, 0.7, 0.08, 15, '#0f172a', { faceY: scr });
+        });
+      });
+
+      // Teknisi server
+      add(8.2 + 3.7, () => {
+        const p = W(8.2, 3.7, 0);
+        const bob = Math.sin(t * (warn ? 9 : 2)) * (warn ? 1.2 : 0.6);
+        this._person(p.x, p.y, { shirt: '#0e7490', hair: '#111827', skin: '#c68642', back: true, bob, walking: false, glasses: true });
+        // headset
+        c.strokeStyle = '#0f172a';
+        c.lineWidth = 1.5;
+        c.beginPath();
+        c.arc(p.x, p.y - 37 + bob, 8.5, Math.PI * 1.1, Math.PI * 1.9);
+        c.stroke();
+        const sp = this.toScreen(p.x, p.y - 46);
+        this.hits.push({ x: sp.x, y: sp.y + 22, r: 24, server: true });
+        if (warn) {
+          const w0 = m.warnings[0].text;
+          const txt = this.cam.zoom < 0.75 ? '⚠️' : `⚠️ ${w0.length > 46 ? w0.slice(0, 45) + '…' : w0}`;
+          overlays.push({ prio: 3, draw: () => this._tag(sp.x, sp.y - 10, txt, true) });
+        } else {
+          let ib = this._srvIdle;
+          if (!ib || t > ib.until + 10) {
+            const msgs = ['✅ Server aman', '☕', m ? `📈 CPU ${m.cpu}% · RAM ${m.mem.pct}%` : '🔌 Mengukur…', runningJobs ? `🤖 ${runningJobs} agen bekerja` : '🎧'];
+            ib = this._srvIdle = { start: t + 2, until: t + 5, text: msgs[Math.floor(Math.random() * msgs.length)] };
+          }
+          if (t >= ib.start && t <= ib.until) overlays.push({ prio: 1, draw: () => this._tag(sp.x + 10, sp.y - 4, ib.text, true) });
+        }
+      });
+
+      objs.sort((a, b) => a.depth - b.depth);
+      for (const o of objs) o.fn();
+
+      // Label & keterangan
+      const lab = W(RW / 2, -0.3, WALL_H + 22);
+      const ls = this.toScreen(lab.x, lab.y);
+      const sub = m ? `CPU ${m.cpu}% · RAM ${m.mem.pct}% · kantor ${m.kantor.cpu}%${warn ? ` · ⚠️ ${m.warnings.length}` : ''}` : 'Mengukur…';
+      overlays.push({ prio: 1, draw: () => this._roomLabel(ls.x, ls.y, { div: { name: '🖥️ Ruang Server' }, color: bad ? '#ef4444' : warn ? '#f59e0b' : '#22d3ee' }, sub) });
+      if (this.cam.zoom > 0.75) {
+        const tag = (x, y, z, text) => {
+          const q = W(x, y, z);
+          const s = this.toScreen(q.x, q.y);
+          overlays.push({ prio: 0, draw: () => this._tag(s.x, s.y, text) });
+        };
+        tag(3.3, 0, 16, '📊 Dasbor server');
+        tag(8.1, 0, 22, '🤖 Sesi Claude');
+        tag(3.2, 3.0, 0, '🟦 Rak kantor');
+        tag(3.2, 5.4, 0, '🟩 Rak service lain');
+        tag(9.2, 7.7, 0, '❄️ Pendingin');
+      }
+      const corners = [W(0, 0), W(RW, 0), W(RW, RD), W(0, RD)].map((q) => this.toScreen(q.x, q.y));
+      this.hits.push({ poly: corners, server: true });
     }
 
     _drawRoom(room, jobs, hidden, overlays) {
@@ -1153,14 +1599,19 @@
         }
         return best && best.h;
       };
-      // Urutan: berkas → karakter → gelembung → CEO → ruangan
+      const call = (fn, ...a) => this.opts[fn] && this.opts[fn](...a);
+      // Urutan: berkas → karakter → gelembung → asisten → CEO → teknisi server → ruangan/papan reklame
       const token = near((h) => h.token);
-      if (token) return this.opts.onSelectJob && this.opts.onSelectJob(token.jobId);
+      if (token) return call('onSelectJob', token.jobId);
       const staff = near((h) => h.staff && !h.bubble) || near((h) => h.staff && h.bubble);
-      if (staff) return this.opts.onSelectStaff && this.opts.onSelectStaff(staff.staff.divisionId, staff.staff.stage);
-      if (near((h) => h.ceo)) return this.opts.onSelectCeo && this.opts.onSelectCeo();
+      if (staff) return call('onSelectStaff', staff.staff.divisionId, staff.staff.stage);
+      if (near((h) => h.assistant)) return call('onSelectAssistant');
+      if (near((h) => h.ceo)) return call('onSelectCeo');
+      if (near((h) => h.server)) return call('onSelectServer');
       for (const h of [...this.hits].reverse()) {
         if (h.poly && pointInPoly(x, y, h.poly)) {
+          if (h.billboard) return call('onSelectBillboard');
+          if (h.server) return call('onSelectServer');
           if (h.ceo) return this.opts.onSelectCeo && this.opts.onSelectCeo();
           return this.opts.onSelectDivision && this.opts.onSelectDivision(h.divisionId);
         }

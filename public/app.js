@@ -14,6 +14,12 @@
     staff: null,
     editingDivision: null,
     es: null,
+    monitor: null,
+    usage: null,
+    sessions: [],
+    settings: null,
+    assistant: { busy: false, activity: '', messages: [], hasSession: false },
+    tab: 'command',
   };
 
   // ---------- util ----------
@@ -73,6 +79,22 @@
       switchTab('ceo');
       office.focusCeo();
     },
+    onSelectServer: () => {
+      if (S.selectedJob) closeJob();
+      switchTab('server');
+      office.focusServer();
+    },
+    onSelectAssistant: () => {
+      if (S.selectedJob) closeJob();
+      switchTab('assistant');
+      setTimeout(() => $('chatInput').focus(), 50);
+    },
+    onSelectBillboard: () => {
+      if (S.selectedJob) closeJob();
+      switchTab('ceo');
+      $('companySection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(() => $('coName').focus(), 300);
+    },
   });
   $('fitBtn').onclick = () => office.resetView();
   window.kantor = { office, state: S };
@@ -119,8 +141,20 @@
         S.divisions = st.divisions;
         S.rules = st.rules || [];
         S.jobs = new Map(st.jobs.map((j) => [j.id, j]));
+        S.settings = st.settings;
+        S.usage = st.usage;
+        S.sessions = st.sessions || [];
+        S.monitor = st.monitor;
+        S.assistant = st.assistant || S.assistant;
+        office.setSettings(S.settings);
+        office.setUsage(S.usage);
+        office.setMonitor(S.monitor);
+        office.setAssistant(S.assistant);
         office.setData(S.divisions, jobsSorted(), true, S.rules);
         renderAll();
+        renderCompany(true);
+        renderAssistant();
+        renderServer();
       } else if (msg.type === 'job') {
         S.jobs.set(msg.job.id, msg.job);
         scheduleRender(msg.job.id);
@@ -141,6 +175,25 @@
       } else if (msg.type === 'divisionDeleted') {
         S.divisions = S.divisions.filter((d) => d.id !== msg.id);
         scheduleRender();
+      } else if (msg.type === 'monitor') {
+        S.monitor = msg.monitor;
+        office.setMonitor(S.monitor);
+        renderStats();
+        if (S.tab === 'server') renderServer();
+      } else if (msg.type === 'session') {
+        S.sessions.push(msg.session);
+        if (S.sessions.length > 100) S.sessions.shift();
+        S.usage = msg.usage;
+        office.setUsage(S.usage);
+        if (S.tab === 'server') renderServer();
+      } else if (msg.type === 'assistant') {
+        S.assistant = msg.assistant;
+        office.setAssistant(S.assistant);
+        renderAssistant();
+      } else if (msg.type === 'settings') {
+        S.settings = msg.settings;
+        office.setSettings(S.settings);
+        renderCompany(false);
       }
     };
     es.onerror = () => {
@@ -219,8 +272,21 @@
       el('span', { text: `⏳ ${c('queued')} antre` }),
       el('span', { text: `✔ ${c('done')} selesai` }),
       cost ? el('span', { title: 'Estimasi biaya dari Claude Code', text: `≈ $${cost.toFixed(2)}` }) : null,
+      S.monitor
+        ? el('span', {
+            class: `srv-mini ${S.monitor.warnings.some((w) => w.level === 'bad') ? 'bad' : S.monitor.warnings.length ? 'warn' : ''}`,
+            title: 'Keadaan server · klik untuk membuka Ruang Server',
+            style: 'cursor:pointer',
+            onclick: () => (switchTab('server'), office.focusServer()),
+            text: `🖥️ CPU ${Math.round(S.monitor.cpu)}% · RAM ${Math.round(S.monitor.mem.pct)}%${S.monitor.warnings.length ? ` · ⚠️ ${S.monitor.warnings.length}` : ''}`,
+          })
+        : null,
       ].filter(Boolean),
     );
+    const dot = $('serverDot');
+    const w = S.monitor ? S.monitor.warnings : [];
+    dot.classList.toggle('hidden', !w.length);
+    dot.classList.toggle('bad', w.some((x) => x.level === 'bad'));
   }
 
   // ---------- tab ----------
@@ -229,8 +295,11 @@
       S.staff = null;
       office.selectStaff(null);
     }
+    S.tab = name;
     document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${name}`));
+    if (name === 'server') renderServer();
+    if (name === 'assistant') renderAssistant(true);
   }
   document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => switchTab(t.dataset.tab)));
 
@@ -711,6 +780,358 @@
     const tl = $('jobDetail').querySelector('.timeline');
     if (j && j.status === 'running' && tl) tl.replaceWith(buildTimeline(j));
   }, 1000);
+
+  // ---------- identitas perusahaan ----------
+  function renderCompany(fillForm) {
+    const co = (S.settings && S.settings.company) || { name: 'Kantor Digital', tagline: '', color: '#22d3ee' };
+    $('brandName').textContent = co.name;
+    document.title = co.name;
+    const editing = document.activeElement && ['coName', 'coTagline', 'coColor'].includes(document.activeElement.id);
+    if (fillForm || !editing) {
+      $('coName').value = co.name;
+      $('coTagline').value = co.tagline || '';
+      $('coColor').value = co.color || '#22d3ee';
+    }
+  }
+  $('companyForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/settings', { method: 'PUT', body: { company: { name: $('coName').value, tagline: $('coTagline').value, color: $('coColor').value } } });
+      $('coMsg').textContent = '✔ Papan reklame diperbarui.';
+    } catch (err) {
+      $('coMsg').textContent = `Gagal: ${err.message}`;
+    }
+  };
+
+  // ---------- asisten CEO ----------
+  // Markdown sederhana: teks di-escape dulu, baru diberi format (aman untuk innerHTML).
+  function md(src) {
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const inline = (s) =>
+      esc(s)
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+        .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+    const out = [];
+    let list = null;
+    let code = null;
+    const closeList = () => {
+      if (list) out.push(`</${list}>`);
+      list = null;
+    };
+    for (const line of String(src || '').split('\n')) {
+      if (/^```/.test(line)) {
+        if (code) {
+          out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+          code = null;
+        } else {
+          closeList();
+          code = [];
+        }
+        continue;
+      }
+      if (code) {
+        code.push(line);
+        continue;
+      }
+      let m;
+      if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) {
+        if (list !== 'ul') (closeList(), out.push('<ul>'), (list = 'ul'));
+        out.push(`<li>${inline(m[1])}</li>`);
+      } else if ((m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
+        if (list !== 'ol') (closeList(), out.push('<ol>'), (list = 'ol'));
+        out.push(`<li>${inline(m[1])}</li>`);
+      } else if ((m = line.match(/^#{1,4}\s+(.*)$/))) {
+        closeList();
+        out.push(`<p><b>${inline(m[1])}</b></p>`);
+      } else if (!line.trim()) {
+        closeList();
+      } else {
+        closeList();
+        out.push(`<p>${inline(line)}</p>`);
+      }
+    }
+    if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+    closeList();
+    return out.join('');
+  }
+
+  const SUGGESTIONS = [
+    'Bagaimana performa tiap divisi sejauh ini? Mana yang perlu diperbaiki?',
+    'Apakah server saya masih kuat jika menambah divisi atau menjalankan lebih banyak video bersamaan?',
+    'Kenapa ada video yang gagal atau timeout? Apa solusinya?',
+    "Usulkan aturan Do & Don't yang bagus untuk niche-niche saya.",
+    'Bagaimana cara menekan pemakaian dan biaya Claude?',
+  ];
+  let chatRendered = '';
+  function renderAssistant(scroll) {
+    const a = S.assistant || { messages: [] };
+    const box = $('chatLog');
+    const key = a.messages.map((m) => m.id).join() + (a.busy ? `|busy:${a.activity}` : '');
+    if (key !== chatRendered) {
+      chatRendered = key;
+      const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+      const items = a.messages.map((m) => {
+        const b = el('div', { class: `msg ${m.role}${m.error ? ' err' : ''}` });
+        if (m.role === 'assistant') b.innerHTML = md(m.text);
+        else b.textContent = m.text;
+        b.append(el('div', { class: 'msg-meta', text: `${new Date(m.t).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}${m.costUsd ? ` · ≈ $${m.costUsd.toFixed(3)}` : ''}` }));
+        return b;
+      });
+      if (a.busy) items.push(el('div', { class: 'msg assistant typing' }, [el('span', { class: 'dots', text: '● ● ●' }), ` ${a.activity || 'Berpikir…'}`]));
+      if (!a.messages.length && !a.busy) {
+        items.push(
+          el('div', { class: 'empty small' }, [
+            el('div', { text: 'Belum ada percakapan. Coba tanyakan:' }),
+            ...SUGGESTIONS.map((q) => el('button', { class: 'chip', type: 'button', text: q, onclick: () => (($('chatInput').value = q), $('chatInput').focus()) })),
+          ]),
+        );
+      }
+      box.replaceChildren(...items);
+      if (scroll || atBottom) box.scrollTop = box.scrollHeight;
+    }
+    $('chatSend').disabled = !!a.busy;
+    $('chatStop').classList.toggle('hidden', !a.busy);
+    $('chatStatus').textContent = a.busy ? '' : a.hasSession ? 'Asisten mengingat percakapan ini. Klik "Percakapan baru" untuk mulai dari awal.' : '';
+  }
+  async function sendChat() {
+    const text = $('chatInput').value.trim();
+    if (!text || (S.assistant && S.assistant.busy)) return;
+    try {
+      S.assistant = await api('/api/assistant', { method: 'POST', body: { text } });
+      $('chatInput').value = '';
+      office.setAssistant(S.assistant);
+      renderAssistant(true);
+    } catch (err) {
+      $('chatStatus').textContent = `Gagal: ${err.message}`;
+    }
+  }
+  $('chatForm').onsubmit = (e) => (e.preventDefault(), sendChat());
+  $('chatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendChat();
+    }
+  });
+  $('chatStop').onclick = () => api('/api/assistant/cancel', { method: 'POST', body: {} }).catch((e) => alert(e.message));
+  $('chatReset').onclick = async () => {
+    if (!confirm('Mulai percakapan baru? Riwayat obrolan dengan asisten akan dihapus.')) return;
+    try {
+      S.assistant = await api('/api/assistant/reset', { method: 'POST', body: {} });
+      renderAssistant(true);
+    } catch (err) {
+      $('chatStatus').textContent = `Gagal: ${err.message}`;
+    }
+  };
+
+  // ---------- Ruang Server ----------
+  const fmtTok = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} jt` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)} rb` : String(n || 0));
+  const fmtGB = (b) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
+  const fmtUp = (s) => (s >= 86400 ? `${Math.floor(s / 86400)} hari ${Math.floor((s % 86400) / 3600)} j` : s >= 3600 ? `${Math.floor(s / 3600)} j ${Math.floor((s % 3600) / 60)} mnt` : `${Math.floor(s / 60)} mnt`);
+  const levelOf = (v) => (v >= 90 ? 'bad' : v >= 75 ? 'warn' : 'ok');
+
+  function gauge(label, v, sub) {
+    return el('div', { class: `gauge ${levelOf(v)}` }, [
+      el('div', { class: 'gauge-head' }, [el('span', { text: label }), el('b', { text: `${Math.round(v)}%` })]),
+      el('div', { class: 'bar' }, [el('div', { style: `width:${Math.min(100, v)}%` })]),
+      el('div', { class: 'muted small', text: sub }),
+    ]);
+  }
+  function splitBar(label, a, b, total, fmt) {
+    const pa = total ? Math.min(100, (a / total) * 100) : 0;
+    const pb = total ? Math.min(100 - pa, (b / total) * 100) : 0;
+    return el('div', { class: 'split' }, [
+      el('div', { class: 'gauge-head' }, [el('span', { text: label }), el('span', { class: 'muted small', text: `kantor ${fmt(a)} · lainnya ${fmt(b)}` })]),
+      el('div', { class: 'bar split-bar' }, [el('div', { class: 'k', style: `width:${pa}%` }), el('div', { class: 'o', style: `width:${pb}%` })]),
+    ]);
+  }
+  function historyChart(h) {
+    const cv = el('canvas', { class: 'chart', width: 720, height: 160 });
+    const c = cv.getContext('2d');
+    const W = cv.width;
+    const H = cv.height;
+    c.fillStyle = '#0b1220';
+    c.fillRect(0, 0, W, H);
+    c.strokeStyle = '#1e293b';
+    c.lineWidth = 1;
+    for (const p of [25, 50, 75]) {
+      const y = H - (p / 100) * H;
+      c.beginPath();
+      c.moveTo(0, y);
+      c.lineTo(W, y);
+      c.stroke();
+    }
+    const line = (arr, color, fill) => {
+      if (!arr || arr.length < 2) return;
+      c.beginPath();
+      arr.forEach((v, i) => {
+        const x = (i / (arr.length - 1)) * W;
+        const y = H - (Math.min(100, v) / 100) * (H - 4) - 2;
+        i ? c.lineTo(x, y) : c.moveTo(x, y);
+      });
+      if (fill) {
+        c.lineTo(W, H);
+        c.lineTo(0, H);
+        c.closePath();
+        c.fillStyle = fill;
+        c.fill();
+      } else {
+        c.strokeStyle = color;
+        c.lineWidth = 2.5;
+        c.stroke();
+      }
+    };
+    line(h.kantorCpu, null, 'rgba(34,211,238,.25)');
+    line(h.mem, '#a78bfa');
+    line(h.cpu, '#e2e8f0');
+    line(h.kantorCpu, '#22d3ee');
+    return cv;
+  }
+
+  function stageName(id) {
+    const s = S.stages.find((x) => x.id === id);
+    return s ? `${s.staff} (${s.name})` : id || '';
+  }
+
+  function renderServer() {
+    const box = $('serverView');
+    if (!box || S.tab !== 'server') return;
+    const m = S.monitor;
+    const parts = [];
+
+    // --- keadaan server ---
+    if (!m) {
+      parts.push(el('div', { class: 'explain small', text: 'Mengukur keadaan server… (sampel pertama muncul dalam beberapa detik)' }));
+    } else {
+      const warnBox = m.warnings.length
+        ? el('div', { class: 'list' }, m.warnings.map((w) => el('div', { class: `alert ${w.level}`, text: `⚠️ ${w.text}` })))
+        : el('div', { class: 'alert ok', text: '✅ Semua normal. Kantor tidak sedang membebani server secara berlebihan.' });
+      parts.push(
+        el('section', { class: 'ceo-section' }, [
+          el('h3', { text: '🖥️ Keadaan server' }),
+          warnBox,
+          el('div', { class: 'gauges' }, [
+            gauge('CPU', m.cpu, `${m.cores} core · load ${m.load.join(' / ')}`),
+            gauge('RAM', m.mem.pct, `${fmtGB(m.mem.used)} dari ${fmtGB(m.mem.total)}`),
+            gauge('Swap', m.swap.pct, m.swap.total ? `${fmtGB(m.swap.used)} dari ${fmtGB(m.swap.total)}` : 'tidak ada swap'),
+            gauge('Disk data', m.disk.pct, `${fmtGB(m.disk.used)} dari ${fmtGB(m.disk.total)}`),
+          ]),
+          historyChart(m.history),
+          el('div', { class: 'legend muted small' }, [
+            el('span', {}, [el('i', { class: 'lg', style: 'background:#e2e8f0' }), 'CPU total']),
+            el('span', {}, [el('i', { class: 'lg', style: 'background:#22d3ee' }), 'CPU kantor']),
+            el('span', {}, [el('i', { class: 'lg', style: 'background:#a78bfa' }), 'RAM']),
+            el('span', { text: `· ${Math.round((m.history.t.length * m.intervalSec) / 60)} menit terakhir` }),
+          ]),
+          el('div', { class: 'muted small', text: `Server menyala ${fmtUp(m.uptimeSec)} · Kantor Digital berjalan ${fmtUp(m.serverUptimeSec)} · diperbarui tiap ${m.intervalSec} dtk` }),
+        ]),
+      );
+
+      // --- kantor vs service lain ---
+      const procRow = (p, mine) =>
+        el('div', { class: 'proc' }, [
+          el('span', { class: 'pname', text: `${p.name}${p.count > 1 ? ` ×${p.count}` : ''}` }),
+          el('span', { class: `pcpu ${mine ? 'mine' : ''}`, text: `${p.cpu}%` }),
+          el('span', { class: 'pmem', text: `${p.memMB} MB` }),
+        ]);
+      parts.push(
+        el('section', { class: 'ceo-section' }, [
+          el('h3', { text: '⚖️ Kantor vs service lain' }),
+          el('p', { class: 'muted small', text: 'Biru = proses Kantor Digital (server, agen Claude, render, ffmpeg). Abu = semua proses lain di mesin ini. CPU dihitung sebagai % dari seluruh mesin.' }),
+          splitBar('CPU', m.kantor.cpu, m.others.cpu, 100, (v) => `${Math.round(v)}%`),
+          splitBar('RAM', m.kantor.memMB, m.others.memMB, m.mem.total / 1048576, (v) => (v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${v} MB`)),
+          el('h4', { text: `🏢 Proses kantor (${m.kantor.count})` }),
+          el('div', { class: 'procs' }, [el('div', { class: 'proc head' }, [el('span', { text: 'Proses' }), el('span', { text: 'CPU' }), el('span', { text: 'RAM' })]), ...m.kantor.procs.map((p) => procRow(p, true))]),
+          el('h4', { text: '🧩 Proses lain teratas' }),
+          el('div', { class: 'procs' }, [el('div', { class: 'proc head' }, [el('span', { text: 'Proses' }), el('span', { text: 'CPU' }), el('span', { text: 'RAM' })]), ...m.others.top.map((p) => procRow(p, false))]),
+          m.services.length
+            ? el('div', {}, [
+                el('h4', { text: '🔌 Service yang dipantau' }),
+                el('div', { class: 'list' }, m.services.map((s) => el('div', { class: `alert ${s.state === 'active' ? 'ok' : 'bad'}`, text: `${s.state === 'active' ? '🟢' : '🔴'} ${s.name}: ${s.state}` }))),
+              ])
+            : el('p', { class: 'muted small' }, ['Ingin memantau service lain di VPS (mis. nginx, mysql)? Isi ', el('code', { text: 'MONITOR_SERVICES=nginx,mysql' }), ' di .env lalu restart.']),
+        ]),
+      );
+    }
+
+    // --- pemakaian Claude ---
+    const u = S.usage || { total: {}, today: null, days: [] };
+    const today = u.today || {};
+    const tot = u.total || {};
+    const card = (title, x) =>
+      el('div', { class: 'ucard' }, [
+        el('div', { class: 'muted small', text: title }),
+        el('div', { class: 'big', text: `≈ $${(x.costUsd || 0).toFixed(2)}` }),
+        el('div', { class: 'small', text: `${x.sessions || 0} sesi${x.errors ? ` · ${x.errors} gagal` : ''} · ${x.turns || 0} langkah` }),
+        el('div', { class: 'muted small', text: `masuk ${fmtTok(x.inputTokens)} · keluar ${fmtTok(x.outputTokens)}` }),
+        el('div', { class: 'muted small', text: `cache baca ${fmtTok(x.cacheReadTokens)} · tulis ${fmtTok(x.cacheWriteTokens)}` }),
+      ]);
+    const now = Date.now();
+    const active = [...S.jobs.values()].filter((j) => j.status === 'running');
+    const activeRows = active.map((j) => {
+      const st = S.stages[j.stageIndex] || {};
+      const started = j.stages && j.stages[st.id] && j.stages[st.id].startedAt;
+      return el('div', { class: 'item', onclick: () => openJob(j.id) }, [
+        el('div', { class: 'item-head' }, [
+          el('span', { class: 'dot', style: `background:${divOf(j.divisionId)?.color || '#64748b'}` }),
+          el('span', { class: 'item-title', text: `${divOf(j.divisionId)?.name || '?'} · ${stageName(st.id)}` }),
+          el('span', { class: 'pill running', text: started ? fmtDur(now - started) : '…' }),
+        ]),
+        el('div', { class: 'item-sub', text: j.title || j.topic || 'Ide baru' }),
+        el('div', { class: 'item-sub', text: j.activity || '' }),
+      ]);
+    });
+    if (S.assistant && S.assistant.busy) {
+      activeRows.push(el('div', { class: 'item', onclick: () => switchTab('assistant') }, [el('div', { class: 'item-head' }, [el('span', { class: 'dot', style: 'background:#7c3aed' }), el('span', { class: 'item-title', text: '🤖 Asisten CEO' }), el('span', { class: 'pill running', text: 'menjawab' })]), el('div', { class: 'item-sub', text: S.assistant.activity || '' })]));
+    }
+    let loginNote = null;
+    if (u.credentialExpiresAt) {
+      const days = Math.floor((new Date(u.credentialExpiresAt).getTime() - now) / 86400000);
+      loginNote = el('div', { class: `alert ${days <= 2 ? 'bad' : days <= 5 ? 'warn' : 'ok'}`, text: `🔑 Login Claude Code berakhir ${fmtTime(u.credentialExpiresAt)} (${days < 0 ? 'sudah lewat' : `${days} hari lagi`}). Perpanjang dengan "claude auth login" atau pakai "claude setup-token".` });
+    }
+    const maxDay = Math.max(0.01, ...u.days.map((d) => d.costUsd || 0));
+    const dayRows = u.days.slice(-7).reverse().map((d) =>
+      el('div', { class: 'dayrow' }, [
+        el('span', { text: new Date(d.day + 'T00:00').toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short' }) }),
+        el('div', { class: 'bar' }, [el('div', { style: `width:${((d.costUsd || 0) / maxDay) * 100}%;background:#8b5cf6` })]),
+        el('span', { class: 'small', text: `${d.sessions} sesi · ≈ $${(d.costUsd || 0).toFixed(2)}` }),
+      ]),
+    );
+    const sessRows = [...S.sessions].reverse().slice(0, 40).map((s) => {
+      const who = s.kind === 'assistant' ? '🤖 Asisten' : `${divOf(s.divisionId)?.name || 'Divisi terhapus'} · ${stageName(s.stage)}`;
+      return el('div', { class: `sess ${s.ok ? '' : 'fail'}`, title: s.error || '', onclick: s.jobId && S.jobs.has(s.jobId) ? () => openJob(s.jobId) : null }, [
+        el('div', { class: 'item-head' }, [
+          el('span', { class: 'item-title', text: who }),
+          el('b', { text: `≈ $${(s.costUsd || 0).toFixed(3)}` }),
+        ]),
+        el('div', { class: 'item-sub', text: `${s.title || ''}` }),
+        el('div', { class: 'item-sub', text: `${fmtTime(s.endedAt)} · ${fmtDur(s.durationMs)} · ${s.turns || 0} langkah · ${s.model || ''}${s.ok ? '' : ' · ❌ gagal'}` }),
+        el('div', { class: 'item-sub', text: `token masuk ${fmtTok(s.inputTokens)} · keluar ${fmtTok(s.outputTokens)} · cache baca ${fmtTok(s.cacheReadTokens)} · tulis ${fmtTok(s.cacheWriteTokens)}` }),
+      ]);
+    });
+    parts.push(
+      el('section', { class: 'ceo-section' }, [
+        el('h3', { text: '🤖 Pemakaian Claude' }),
+        el('p', { class: 'muted small', text: 'Setiap tahap staf dan setiap pertanyaan ke asisten adalah satu sesi Claude Code. Angka "≈ $" adalah estimasi dari Claude Code (harga API), bukan tagihan langganan, tapi berguna untuk melihat sesi mana yang paling berat.' }),
+        loginNote,
+        el('div', { class: 'ucards' }, [card('Hari ini', today), card('Total tercatat', tot)]),
+        el('h4', { text: `⚡ Sesi aktif (${activeRows.length})` }),
+        activeRows.length ? el('div', { class: 'list' }, activeRows) : el('div', { class: 'muted small', text: 'Tidak ada sesi yang sedang berjalan.' }),
+        dayRows.length ? el('h4', { text: '📅 7 hari terakhir' }) : null,
+        dayRows.length ? el('div', { class: 'list' }, dayRows) : null,
+        el('h4', { text: '🧾 Sesi terakhir' }),
+        sessRows.length ? el('div', { class: 'list' }, sessRows) : el('div', { class: 'muted small', text: 'Belum ada sesi yang tercatat. Data muncul setelah tahap pertama selesai.' }),
+      ]),
+    );
+
+    const scroll = box.parentElement.scrollTop;
+    box.replaceChildren(...parts.filter(Boolean));
+    box.parentElement.scrollTop = scroll;
+  }
+  // Perbarui waktu sesi aktif tiap detik saat tab Server terbuka.
+  setInterval(() => {
+    if (S.tab === 'server' && [...S.jobs.values()].some((j) => j.status === 'running')) renderServer();
+  }, 2000);
 
   // ---------- mulai ----------
   api('/api/me')

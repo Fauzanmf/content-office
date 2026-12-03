@@ -20,7 +20,7 @@
   </div>
 
   <header class="topbar">
-    <div class="brand">🏢 <span>Kantor Digital</span></div>
+    <div class="brand">🏢 <span id="brandName">Kantor Digital</span></div>
     <span id="modeBadge" class="badge">…</span>
     <div id="stats" class="stats"></div>
     <div class="spacer"></div>
@@ -31,15 +31,17 @@
   <main class="layout">
     <section class="stage">
       <canvas id="office" aria-label="Tampilan kantor digital isometrik"></canvas>
-      <div class="hint">Seret untuk geser · scroll/cubit untuk zoom · klik karakter untuk memberi arahan · klik berkas untuk detail</div>
+      <div class="hint">Seret untuk geser · scroll/cubit untuk zoom · klik karakter untuk memberi arahan · klik asisten untuk diskusi · klik papan reklame untuk mengganti nama</div>
       <div id="banner" class="banner hidden"></div>
     </section>
 
     <aside class="panel">
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="command">🎬 Perintah</button>
-        <button class="tab" data-tab="jobs">📋 Pekerjaan</button>
-        <button class="tab" data-tab="ceo">👑 Ruang CEO</button>
+        <button class="tab" data-tab="jobs">📋 Kerja</button>
+        <button class="tab" data-tab="ceo">👑 CEO</button>
+        <button class="tab" data-tab="assistant">🤖 Asisten</button>
+        <button class="tab" data-tab="server">🖥️ Server<span id="serverDot" class="tab-dot hidden"></span></button>
       </nav>
 
       <div class="tabpane" id="tab-command">
@@ -96,7 +98,45 @@
         </section>
       </div>
 
+      <div class="tabpane hidden" id="tab-assistant">
+        <div class="staff-head">
+          <div class="staff-avatar" style="background:#7c3aed33;border:2px solid #7c3aed">🤖</div>
+          <div>
+            <h3>Asisten CEO</h3>
+            <div class="muted small">Teman diskusi untuk saran apa pun tentang kantor. Ia bisa membaca keadaan kantor dan berkas video, tapi tidak bisa mengubah apa pun.</div>
+          </div>
+        </div>
+        <div id="chatLog" class="chat"></div>
+        <div id="chatStatus" class="muted small"></div>
+        <form id="chatForm" class="form">
+          <textarea id="chatInput" rows="3" maxlength="4000" placeholder="Tanyakan apa saja… (Enter untuk kirim, Shift+Enter untuk baris baru)"></textarea>
+          <div class="row end">
+            <button type="button" id="chatReset" class="btn small ghost" title="Mulai percakapan baru">🧹 Percakapan baru</button>
+            <button type="button" id="chatStop" class="btn small danger hidden">■ Hentikan</button>
+            <button type="submit" id="chatSend" class="btn small primary">Kirim ➤</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="tabpane hidden" id="tab-server">
+        <div id="serverView"></div>
+      </div>
+
       <div class="tabpane hidden" id="tab-ceo">
+        <section class="ceo-section" id="companySection">
+          <h3>🏢 Identitas perusahaan</h3>
+          <p class="muted small">Tampil di papan reklame digital di belakang gedung dan di bilah atas.</p>
+          <form id="companyForm" class="form">
+            <label>Nama perusahaan <input id="coName" maxlength="40" required placeholder="Misal: Studio Animasi Nusantara" /></label>
+            <label>Slogan / teks berjalan <span class="muted">(opsional)</span> <input id="coTagline" maxlength="120" placeholder="Misal: Cerita seru setiap hari" /></label>
+            <div class="row">
+              <label>Warna lampu <input id="coColor" type="color" value="#22d3ee" /></label>
+              <div class="row end" style="align-items:flex-end"><button class="btn primary small" type="submit">Simpan</button></div>
+            </div>
+            <p id="coMsg" class="muted small"></p>
+          </form>
+        </section>
+
         <section class="ceo-section">
           <h3>📌 Aturan Do &amp; Don't</h3>
           <p class="muted small">Selalu disertakan ke setiap staf (Ideator, Penulis, Sutradara, Editor). Editor QC juga memeriksa kepatuhannya. Perubahan berlaku untuk tahap berikutnya yang dimulai.</p>

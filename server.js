@@ -9,6 +9,8 @@ const cfg = require('./lib/config');
 const Store = require('./lib/store');
 const { Orchestrator, STAGES } = require('./lib/orchestrator');
 const { createClaudeRunner, createMockRunner, claudeAvailable } = require('./lib/runner');
+const { Monitor } = require('./lib/monitor');
+const { Assistant } = require('./lib/assistant');
 
 // ---------- persiapan ----------
 if (!cfg.accessToken && !cfg.allowNoAuth) {
@@ -27,6 +29,9 @@ const mode = cfg.mockMode ? 'simulasi' : claudeInfo.ok ? 'live' : 'claude-tidak-
 const store = new Store(cfg.dataDir);
 const runner = cfg.mockMode ? createMockRunner(cfg) : createClaudeRunner(cfg);
 const orch = new Orchestrator(store, cfg, runner);
+const monitor = new Monitor(cfg);
+// Asisten selalu memakai Claude sungguhan (alat baca saja); di mode simulasi ia menjawab dengan teks contoh.
+const assistant = new Assistant({ store, cfg, runner: createClaudeRunner(cfg), orch, monitor, stages: STAGES, mode });
 
 // ---------- auth ----------
 const SESSION = cfg.accessToken ? crypto.createHmac('sha256', cfg.accessToken).update('kantor-digital-session-v1').digest('hex') : '';
@@ -158,6 +163,30 @@ function snapshot() {
     divisions: store.data.divisions,
     rules: store.data.rules,
     jobs: store.data.jobs.map((j) => publicJob(j)),
+    settings: store.data.settings,
+    usage: usageSummary(),
+    sessions: store.data.sessions.slice(-100),
+    monitor: monitor.latest,
+    assistant: assistant.publicState(),
+  };
+}
+// Rekap pemakaian Claude: total, hari ini, dan 14 hari terakhir.
+function usageSummary() {
+  const u = store.data.usage;
+  const days = Object.keys(u.days).sort().slice(-14).map((day) => ({ day, ...u.days[day] }));
+  const last = [...store.data.sessions].reverse().find((s) => s.credentialExpiresAt);
+  return { total: u.total, today: u.days[Store.localDay()] || null, days, credentialExpiresAt: last ? last.credentialExpiresAt : null };
+}
+function cleanSettings(b) {
+  const c = b && typeof b.company === 'object' ? b.company : {};
+  const name = String(c.name ?? '').trim().slice(0, 40);
+  if (!name) throw Object.assign(new Error('Nama perusahaan wajib diisi'), { status: 400 });
+  return {
+    company: {
+      name,
+      tagline: String(c.tagline ?? '').trim().slice(0, 120),
+      color: /^#[0-9a-f]{6}$/i.test(c.color || '') ? c.color : '#22d3ee',
+    },
   };
 }
 
@@ -173,6 +202,11 @@ orch.on('division', (division) => broadcast({ type: 'division', division }));
 orch.on('divisionDeleted', (id) => broadcast({ type: 'divisionDeleted', id }));
 orch.on('rules', (rules) => broadcast({ type: 'rules', rules }));
 orch.on('memo', (memo) => broadcast({ type: 'memo', memo }));
+orch.on('session', (session) => broadcast({ type: 'session', session, usage: usageSummary() }));
+assistant.on('state', (a) => broadcast({ type: 'assistant', assistant: a }));
+monitor.on('sample', (m) => {
+  if (clients.size) broadcast({ type: 'monitor', monitor: m });
+});
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
 }, 25000);
@@ -283,6 +317,30 @@ async function handle(req, res) {
       return orch.deleteDivision(m[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'Divisi tidak ditemukan' });
     }
 
+    // identitas perusahaan (papan reklame)
+    if (p === '/api/settings' && req.method === 'PUT') {
+      store.data.settings = cleanSettings(await readJson(req));
+      store.save();
+      broadcast({ type: 'settings', settings: store.data.settings });
+      return send(res, 200, store.data.settings);
+    }
+
+    // asisten CEO
+    if (p === '/api/assistant' && req.method === 'POST') {
+      const text = String((await readJson(req)).text || '').trim().slice(0, 4000);
+      if (!text) return send(res, 400, { error: 'Pertanyaan masih kosong' });
+      assistant.ask(text);
+      return send(res, 202, assistant.publicState());
+    }
+    if (p === '/api/assistant/reset' && req.method === 'POST') {
+      assistant.reset();
+      return send(res, 200, assistant.publicState());
+    }
+    if (p === '/api/assistant/cancel' && req.method === 'POST') {
+      assistant.cancel();
+      return send(res, 200, { ok: true });
+    }
+
     // aturan CEO
     if (p === '/api/rules' && req.method === 'POST') return send(res, 201, orch.createRule(cleanRule(await readJson(req))));
     const rm = p.match(/^\/api\/rules\/([a-f0-9]+)$/);
@@ -373,6 +431,7 @@ server.listen(cfg.port, cfg.host, () => {
 function shutdown() {
   console.log('Menyimpan dan mematikan…');
   for (const id of orch.running.keys()) orch.cancel(id);
+  assistant.cancel();
   store.flush();
   process.exit(0);
 }
