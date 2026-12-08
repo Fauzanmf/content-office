@@ -223,6 +223,9 @@ monitor.on('sample', (m) => {
 });
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
+  // Buang catatan percobaan login yang sudah kedaluwarsa agar Map tidak tumbuh tanpa batas.
+  const cutoff = Date.now() - 15 * 60000;
+  for (const [ip, e] of loginAttempts) if (e.t < cutoff) loginAttempts.delete(ip);
 }, 25000);
 
 // ---------- validasi ----------

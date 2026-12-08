@@ -44,6 +44,7 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 - **🖥️ Ruang Server:** CPU, RAM, swap, disk, dan load mesin. Beban **kantor** (server, agen Claude, render, ffmpeg) dipisahkan dari **proses lain**, sehingga terlihat apakah kantor mengganggu service lain. Status service systemd lain juga bisa dipantau. Peringatan muncul jika RAM, swap, atau disk hampir penuh, atau CPU penuh terus-menerus.
 - **Pemakaian Claude per sesi:** setiap tahap staf dan setiap pertanyaan ke asisten dicatat (token masuk/keluar/cache, langkah, durasi, model, estimasi biaya), lengkap dengan rekap harian dan tanggal berakhirnya login Claude Code.
 - **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
+- **📦 Arsip Telegram (opsional):** file kerja video yang sudah selesai dikompres, dikirim ke channel Telegram private, lalu dihapus dari disk server (`final.mp4` dan berkas `.md` tetap disimpan). Saat video direvisi, file kerja otomatis diambil lagi dari arsip dan dicek checksum-nya. Indeks arsip di-pin di channel, dan `state.json` dicadangkan ke sana setiap hari. Tahap render juga ditunda jika sisa disk kurang dari `MIN_FREE_DISK_GB`. Lihat [Arsip Telegram](#arsip-telegram).
 - **Realtime:** perubahan dikirim lewat SSE. Animasi kantor digambar di browser (±30 fps, berhenti saat tab disembunyikan). Membuka atau menutup halaman tidak memengaruhi pekerjaan agen.
 
 ---
@@ -264,7 +265,22 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `MONITOR_INTERVAL_SEC` | `5` | Interval sampel Ruang Server |
 | `ASSISTANT_MODEL` | — | Model khusus asisten, misal `claude-sonnet-5-5` agar lebih hemat |
 | `TIMEOUT_ASSISTANT_MIN` / `MAX_TURNS_ASSISTANT` | `6` / `20` | Batas asisten |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Arsip Telegram. Kosong = fitur mati (tidak ada file yang dihapus). Lihat [Arsip Telegram](#arsip-telegram) |
+| `ARCHIVE_ENABLED` | `1` | Isi `0` untuk mematikan arsip otomatis walau token sudah diisi |
+| `MIN_FREE_DISK_GB` | `3` | Tahap render tidak dimulai jika sisa disk di bawah angka ini |
 | `MOCK_MODE` / `MOCK_SPEED` | `0` / `1` | Mode simulasi dan kecepatannya |
+
+### Arsip Telegram
+
+1. Chat **@BotFather** → kirim `/newbot` → salin token bot.
+2. Buat **channel private** baru, lalu tambahkan bot sebagai **admin** dengan izin *Post Messages* dan *Pin Messages*.
+3. Kirim satu pesan di channel tersebut, lalu ambil ID channel (angka berawalan `-100`):
+   ```bash
+   curl -s "https://api.telegram.org/bot<TOKEN>/getUpdates" | grep -o '"chat":{"id":-100[0-9]*'
+   ```
+4. Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di `.env`, lalu restart server.
+
+Job yang selesai diarsipkan otomatis, kecuali yang QC-nya minta perbaikan. Job itu bisa diarsipkan manual dengan tombol **📦 Arsipkan sekarang**, dan dipulihkan dengan **📥 Pulihkan file kerja**. Karena batas Bot API (unduhan maks. 20 MB), arsip dipecah per 19 MB. Token bot dan `ACCESS_TOKEN` tidak diteruskan ke agen Claude.
 
 **Saran concurrency menurut RAM:**
 
