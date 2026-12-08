@@ -1,0 +1,13 @@
+# Pemilik kode. GitHub otomatis meminta review pemilik untuk setiap PR.
+# Wajib berlaku jika aturan branch main menyalakan "Require review from Code Owners".
+*                       @Fauzanmf
+
+# Jalur sensitif: mengubah ini = mengubah apa yang jalan di server produksi
+# atau bagaimana rahasia disimpan. Review baris per baris.
+/.github/               @Fauzanmf
+/deploy/                @Fauzanmf
+/package.json           @Fauzanmf
+/lib/secrets.js         @Fauzanmf
+/lib/config.js          @Fauzanmf
+/lib/runner.js          @Fauzanmf
+/server.js              @Fauzanmf

@@ -11,6 +11,11 @@ const { Orchestrator, STAGES } = require('./lib/orchestrator');
 const { createClaudeRunner, createMockRunner, claudeAvailable } = require('./lib/runner');
 const { Monitor } = require('./lib/monitor');
 const { Assistant } = require('./lib/assistant');
+const { Secrets } = require('./lib/secrets');
+const { AppSetup } = require('./lib/appsetup');
+const { createAdapters, PLATFORMS, PLATFORM_IDS } = require('./lib/social');
+const { Publisher, publicPublish, validTz } = require('./lib/publisher');
+const { createNotifier } = require('./lib/notify');
 
 // ---------- persiapan ----------
 if (!cfg.accessToken && !cfg.allowNoAuth) {
@@ -32,6 +37,13 @@ const orch = new Orchestrator(store, cfg, runner);
 const monitor = new Monitor(cfg);
 // Asisten selalu memakai Claude sungguhan (alat baca saja); di mode simulasi ia menjawab dengan teks contoh.
 const assistant = new Assistant({ store, cfg, runner: createClaudeRunner(cfg), orch, monitor, stages: STAGES, mode });
+// Manajer Sosmed: upload oleh kode biasa; adaptor tiruan di mode simulasi (MOCK_SOCIAL=1).
+const secrets = Secrets.fromConfig(cfg);
+// Kredensial aplikasi & alamat kantor bisa diatur dari UI; diisi ke cfg sebelum adaptor dipakai.
+const appSetup = new AppSetup({ cfg, secrets, store, onChange: () => broadcast({ type: 'social', social: socialInfo() }) });
+const adapters = createAdapters(cfg);
+const publisher = new Publisher({ store, cfg, orch, secrets, adapters, notify: createNotifier(cfg) });
+if (!cfg.mockSocial && !secrets.available) console.warn('[peringatan] Kunci enkripsi tidak tersedia: menghubungkan akun sosmed dimatikan.');
 
 // ---------- auth ----------
 const SESSION = cfg.accessToken ? crypto.createHmac('sha256', cfg.accessToken).update('kantor-digital-session-v1').digest('hex') : '';
@@ -151,8 +163,18 @@ function serveFile(req, res, file, extraHeaders = {}) {
 
 // ---------- data publik ----------
 function publicJob(job, full = false) {
-  const { dir, cancelRequested, ...rest } = job;
-  return { ...rest, log: full ? job.log : (job.log || []).slice(-40) };
+  const { dir, cancelRequested, publish, ...rest } = job;
+  return { ...rest, publish: publicPublish(publish), log: full ? job.log : (job.log || []).slice(-40) };
+}
+function socialInfo() {
+  return {
+    mock: cfg.mockSocial,
+    secrets: secrets.available,
+    publicUrl: cfg.publicUrl || null,
+    setup: appSetup.info(),
+    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured) })),
+    uploading: [...publisher.active],
+  };
 }
 function snapshot() {
   return {
@@ -170,6 +192,7 @@ function snapshot() {
     sessions: store.data.sessions.slice(-100),
     monitor: monitor.latest,
     assistant: assistant.publicState(),
+    social: socialInfo(),
   };
 }
 // Rekap pemakaian Claude: total, hari ini, dan 14 hari terakhir.
@@ -215,6 +238,8 @@ orch.on('rules', (rules) => broadcast({ type: 'rules', rules }));
 orch.on('memo', (memo) => broadcast({ type: 'memo', memo }));
 orch.on('session', (session) => broadcast({ type: 'session', session, usage: usageSummary() }));
 assistant.on('state', (a) => broadcast({ type: 'assistant', assistant: a }));
+publisher.on('publish', (ev) => broadcast({ type: 'publish', ...ev }));
+publisher.on('settings', () => broadcast({ type: 'settings', settings: store.data.settings }));
 monitor.on('sample', (m) => {
   if (clients.size) broadcast({ type: 'monitor', monitor: m });
 });
@@ -243,6 +268,41 @@ function cleanDivision(b, partial = false) {
   if (req('notes')) out.notes = str(b.notes, 800);
   if (req('channel')) out.channel = str(b.channel, 200);
   if (req('color')) out.color = /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#6366f1';
+  return out;
+}
+
+// Pengaturan sosmed per divisi (token tidak pernah lewat sini).
+function cleanSocial(b) {
+  const out = {};
+  const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
+  if (b.targets !== undefined) out.targets = [...new Set([].concat(b.targets || []).filter((p) => PLATFORM_IDS.includes(p)))];
+  if (b.schedule !== undefined) {
+    const s = b.schedule || {};
+    const tz = String(s.tz || 'Asia/Jakarta').trim();
+    if (!validTz(tz)) throw bad(`Zona waktu "${tz}" tidak dikenal`);
+    const slots = [...new Set([].concat(s.slots || []).map((x) => String(x).trim()).filter(Boolean))];
+    for (const x of slots) if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(x)) throw bad(`Jam "${x}" tidak valid (pakai format 19:00)`);
+    if (!slots.length) throw bad('Isi minimal satu jam tayang');
+    const days = [...new Set([].concat(s.days || []).map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))];
+    if (!days.length) throw bad('Pilih minimal satu hari tayang');
+    out.schedule = { tz, slots: slots.slice(0, 12).map((x) => x.padStart(5, '0')), days, maxPerDay: Math.min(20, Math.max(1, parseInt(s.maxPerDay, 10) || 1)) };
+  }
+  if (b.mode !== undefined) {
+    if (!['manual', 'semi', 'auto'].includes(b.mode)) throw bad('Mode tidak dikenal');
+    out.mode = b.mode;
+  }
+  if (b.semiDelayHours !== undefined) out.semiDelayHours = Math.min(168, Math.max(0.5, Number(b.semiDelayHours) || 6));
+  if (b.visibility !== undefined) {
+    out.visibility = {};
+    for (const [p, v] of Object.entries(b.visibility || {})) if (PLATFORM_IDS.includes(p) && ['public', 'unlisted', 'private'].includes(v)) out.visibility[p] = v;
+  }
+  for (const k of ['madeForKids', 'aiLabel', 'paused']) if (b[k] !== undefined) out[k] = !!b[k];
+  if (b.template !== undefined) {
+    const t = b.template || {};
+    const tags = [].concat(t.hashtags || []).flatMap((x) => String(x).split(/[\s,]+/)).map((x) => x.trim()).filter(Boolean);
+    for (const h of tags) if (!/^#?[\p{L}\p{N}_]{1,50}$/u.test(h)) throw bad(`Hashtag "${h}" tidak valid`);
+    out.template = { captionSuffix: String(t.captionSuffix || '').trim().slice(0, 1000), hashtags: [...new Set(tags.map((h) => (h.startsWith('#') ? h : `#${h}`)))].slice(0, 15) };
+  }
   return out;
 }
 
@@ -283,6 +343,20 @@ async function handle(req, res) {
       return send(res, 200, { ok: true }, { 'Set-Cookie': `kd_session=${SESSION}; ${flags.join('; ')}` });
     }
     return send(res, 401, { error: 'Token salah' });
+  }
+  // Callback OAuth: cookie sesi (SameSite=Strict) tidak ikut saat dialihkan dari Google/Meta,
+  // jadi keabsahan diperiksa lewat `state` (acak + HMAC + kedaluwarsa 10 menit + sekali pakai).
+  const oc = p.match(/^\/api\/oauth\/([a-z]+)\/callback$/);
+  if (oc && req.method === 'GET') {
+    const q = Object.fromEntries(u.searchParams);
+    const back = (divId, params) => send(res, 302, '', { Location: `/?${new URLSearchParams({ division: divId || '', ...params })}#sosmed` });
+    try {
+      const divId = await publisher.finishAuth(oc[1], q);
+      return back(divId, { sosmed: 'connected', platform: oc[1] });
+    } catch (e) {
+      console.warn(`[oauth] ${oc[1]}: ${e.message}`);
+      return back(e.divisionId, { sosmed: 'error', msg: String(e.message).slice(0, 200) });
+    }
   }
   if (p === '/api/logout' && req.method === 'POST') {
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'kd_session=; Path=/; Max-Age=0' });
@@ -360,6 +434,82 @@ async function handle(req, res) {
       return send(res, 200, { ok: true });
     }
 
+    // ---------- sosmed ----------
+    const os = p.match(/^\/api\/oauth\/([a-z]+)\/start$/);
+    if (os && req.method === 'GET') {
+      try {
+        return send(res, 302, '', { Location: publisher.startAuth(String(u.searchParams.get('division') || ''), os[1]) });
+      } catch (e) {
+        const params = new URLSearchParams({ division: String(u.searchParams.get('division') || ''), sosmed: 'error', msg: e.message });
+        return send(res, 302, '', { Location: `/?${params}#sosmed` });
+      }
+    }
+    const sm2 = p.match(/^\/api\/divisions\/([a-f0-9]+)\/(social|shelf)(?:\/([a-z]+))?$/);
+    if (sm2 && sm2[2] === 'social' && !sm2[3] && req.method === 'POST') {
+      return send(res, 200, publisher.saveSocial(sm2[1], cleanSocial(await readJson(req))));
+    }
+    if (sm2 && sm2[2] === 'social' && sm2[3] === 'approveall' && req.method === 'POST') {
+      return send(res, 200, { approved: publisher.approveAllWaiting(sm2[1]) });
+    }
+    if (sm2 && sm2[2] === 'social' && sm2[3] && PLATFORM_IDS.includes(sm2[3]) && req.method === 'DELETE') {
+      return send(res, 200, await publisher.disconnect(sm2[1], sm2[3]));
+    }
+    if (sm2 && sm2[2] === 'shelf' && !sm2[3] && req.method === 'GET') {
+      if (!store.division(sm2[1])) return send(res, 404, { error: 'Divisi tidak ditemukan' });
+      return send(res, 200, { items: publisher.shelf(sm2[1]) });
+    }
+    // setup aplikasi sosmed dari UI (rahasia hanya masuk, tidak pernah keluar)
+    if (p === '/api/social/setup/public-url' && req.method === 'PUT') {
+      appSetup.setPublicUrl((await readJson(req)).url);
+      return send(res, 200, socialInfo());
+    }
+    if (p === '/api/social/setup/youtube' && req.method === 'PUT') {
+      appSetup.saveYoutube(await readJson(req));
+      return send(res, 200, socialInfo());
+    }
+    if (p === '/api/social/setup/youtube' && req.method === 'DELETE') {
+      appSetup.clearYoutube();
+      return send(res, 200, socialInfo());
+    }
+    if (p === '/api/social/setup/youtube/reset' && req.method === 'POST') {
+      const r = await appSetup.resetYoutube((platform) => publisher.disconnectAll(platform));
+      return send(res, 200, { ...socialInfo(), disconnected: r.disconnected });
+    }
+    if (p === '/api/social/setup/policy' && req.method === 'PUT') {
+      const b = await readJson(req);
+      appSetup.setPolicyLinks({ privacyUrl: b.privacyUrl, termsUrl: b.termsUrl });
+      return send(res, 200, socialInfo());
+    }
+    // rak video: ambil statistik terbaru dari semua kanal sekarang juga
+    if (p === '/api/social/stats/refresh' && req.method === 'POST') {
+      await publisher.statsTick(true);
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/settings/social-pause' && req.method === 'POST') {
+      publisher.setPausedAll(!!(await readJson(req)).paused);
+      return send(res, 200, store.data.settings);
+    }
+    const qm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish$/);
+    if (qm && req.method === 'POST') return send(res, 200, publicJob(publisher.enqueue(qm[1])));
+    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(approve|reject|reschedule|now|cancel|retry|meta)$/);
+    if (pm) {
+      const b = await readJson(req);
+      const [, id, act] = pm;
+      let job;
+      if (act === 'meta' && req.method === 'PUT') {
+        if (!PLATFORM_IDS.includes(b.platform)) return send(res, 400, { error: 'Platform tidak dikenal' });
+        job = publisher.updateMeta(id, b.platform, b);
+      } else if (req.method !== 'POST') return send(res, 405, { error: 'Metode tidak didukung' });
+      else if (act === 'approve') job = publisher.approve(id, { scheduledAt: b.scheduledAt || undefined });
+      else if (act === 'reject') job = publisher.reject(id, b.reason);
+      else if (act === 'reschedule') job = publisher.reschedule(id, b.scheduledAt);
+      else if (act === 'now') job = publisher.publishNow(id);
+      else if (act === 'cancel') job = publisher.cancel(id);
+      else if (act === 'retry') job = publisher.retry(id, PLATFORM_IDS.includes(b.platform) ? b.platform : undefined);
+      else return send(res, 405, { error: 'Metode tidak didukung' });
+      return send(res, 200, publicJob(job));
+    }
+
     // aturan CEO
     if (p === '/api/rules' && req.method === 'POST') return send(res, 201, orch.createRule(cleanRule(await readJson(req))));
     const rm = p.match(/^\/api\/rules\/([a-f0-9]+)$/);
@@ -420,7 +570,9 @@ async function handle(req, res) {
         const file = path.join(job.dir, name);
         if (path.dirname(file) !== path.resolve(job.dir)) return send(res, 400, 'Nama file tidak valid');
         const dl = u.searchParams.get('download') ? { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` } : {};
-        return serveFile(req, res, file, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...dl });
+        // Thumbnail dipanggil dengan ?v=<mtime>, jadi aman di-cache browser (galeri tidak berkedip).
+        const cache = name === 'thumbnail.jpg' && u.searchParams.get('v') ? 'private, max-age=86400' : 'no-store';
+        return serveFile(req, res, file, { 'Cache-Control': cache, 'X-Content-Type-Options': 'nosniff', ...dl });
       }
     }
     return send(res, 404, { error: 'Tidak ditemukan' });
@@ -451,6 +603,7 @@ function shutdown() {
   console.log('Menyimpan dan mematikan…');
   for (const id of orch.running.keys()) orch.cancel(id);
   assistant.cancel();
+  publisher.stop();
   store.flush();
   process.exit(0);
 }
