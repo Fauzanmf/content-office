@@ -151,8 +151,10 @@ function serveFile(req, res, file, extraHeaders = {}) {
 
 // ---------- data publik ----------
 function publicJob(job, full = false) {
-  const { dir, cancelRequested, ...rest } = job;
-  return { ...rest, log: full ? job.log : (job.log || []).slice(-40) };
+  const { dir, cancelRequested, archive, ...rest } = job;
+  // Ringkasan arsip untuk UI (tanpa daftar file_id Telegram).
+  const a = archive && { status: archive.status, error: archive.error, progress: archive.progress, pruned: !!archive.pruned, size: archive.size, freedBytes: archive.freedBytes, parts: (archive.parts || []).length, link: archive.link, at: archive.at };
+  return { ...rest, archive: a || null, log: full ? job.log : (job.log || []).slice(-40) };
 }
 function snapshot() {
   return {
@@ -165,6 +167,7 @@ function snapshot() {
     jobs: store.data.jobs.map((j) => publicJob(j)),
     settings: store.data.settings,
     modelChoices: cfg.modelChoices,
+    archiveEnabled: orch.archiver.enabled,
     defaultModels: { staff: cfg.claudeModel, assistant: cfg.assistantModel || cfg.claudeModel },
     usage: usageSummary(),
     sessions: store.data.sessions.slice(-100),
@@ -388,7 +391,7 @@ async function handle(req, res) {
       const job = orch.removeDirective(dm[1], dm[2]);
       return job ? send(res, 200, publicJob(job)) : send(res, 404, { error: 'Tidak ditemukan' });
     }
-    m = p.match(/^\/api\/jobs\/([a-f0-9]+)(?:\/(cancel|retry|log|files\/(.+)))?$/);
+    m = p.match(/^\/api\/jobs\/([a-f0-9]+)(?:\/(cancel|retry|archive|restore|log|files\/(.+)))?$/);
     if (m) {
       const job = store.job(m[1]);
       if (!job) return send(res, 404, { error: 'Job tidak ditemukan' });
@@ -403,6 +406,8 @@ async function handle(req, res) {
         const j = orch.retry(job.id);
         return j ? send(res, 200, publicJob(j)) : send(res, 409, { error: 'Job ini tidak bisa diulang' });
       }
+      if (action === 'archive' && req.method === 'POST') return send(res, 202, publicJob(orch.archiveJob(job.id)));
+      if (action === 'restore' && req.method === 'POST') return send(res, 202, publicJob(orch.restoreJob(job.id)));
       if (action === 'log' && req.method === 'GET') {
         const f = path.join(job.dir, 'log.txt');
         if (!fs.existsSync(f)) return send(res, 200, '');
