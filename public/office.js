@@ -23,6 +23,16 @@
     { id: 'review', tag: { x: 4.9, y: 7.6 }, label: 'QC', emoji: '✅', seat: { x: 5.6, y: 5.55 }, back: false, hand: { x: 7.0, y: 5.6 }, drop: { x: 6.25, y: 6.7, z: 22 },
       look: { shirt: '#10b981', hair: '#a16207', skin: '#f5d0a9', glasses: true } },
   ];
+  // Staf ke-5: Manajer Sosmed (bukan tahap produksi; indeks staf 4).
+  const SOCIAL = { id: 'social', tag: { x: 2.5, y: 7.75 }, label: 'Sosmed', emoji: '📤', seat: { x: 2.5, y: 5.6 }, back: false, hand: { x: 3.75, y: 6.1 }, drop: { x: 2.15, y: 6.55, z: 22 },
+    look: { shirt: '#8b5cf6', hair: '#1f2937', skin: '#d8a47f', headset: true } };
+  const SOCIAL_IDX = 4;
+  const DESK_STATUSES = ['waiting_approval', 'scheduled', 'uploading', 'failed'];
+  const onDesk = (j) => j.status === 'done' && j.publish && DESK_STATUSES.includes(j.publish.status);
+  const isPublished = (j) => j.publish && ['published', 'partial'].includes(j.publish.status);
+  const viewsOf = (j) => (j.publish ? Object.values(j.publish.stats || {}).reduce((a, s) => a + (s.views || 0), 0) : 0);
+  const fmtViews = (n) => new Intl.NumberFormat('id-ID', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
+  const stationAt = (si) => (si === SOCIAL_IDX ? SOCIAL : STATIONS[si]);
   const INBOX = { hand: { x: 8.1, y: 6.3 }, drop: { x: 8.95, y: 6.95, z: 18 } };
   const SHELF = { hand: { x: 1.1, y: 6.4 } };
   const HUB = { x: 5.0, y: 4.3 };
@@ -60,6 +70,9 @@
       this.reactions = new Map();
       this.memos = [];
       this.selectedStaff = null;
+      this.thumbs = new Map(); // jobId -> Image (thumbnail rak)
+      this.shelfViews = new Map(); // divisionId -> total views (untuk gelembung "+views")
+      this.shelfNews = new Map();
       this._bindInput();
       this._resize();
       window.addEventListener('resize', () => this._resize());
@@ -93,7 +106,14 @@
       for (const j of jobs) {
         const p = this.prev.get(j.id);
         if (!initial && p) this._detectTransition(p, j);
-        this.prev.set(j.id, { stageIndex: j.stageIndex, status: j.status });
+        this.prev.set(j.id, { stageIndex: j.stageIndex, status: j.status, pub: j.publish ? j.publish.status : null });
+      }
+      // Views rak naik → gelembung singkat "+1,2 rb views".
+      for (const d of divisions) {
+        const total = jobs.filter((j) => j.divisionId === d.id).reduce((a, j) => a + viewsOf(j), 0);
+        const before = this.shelfViews.get(d.id);
+        if (!initial && before !== undefined && total > before) this.shelfNews.set(d.id, { text: `📈 +${fmtViews(total - before)} views`, until: this.t + 4 });
+        this.shelfViews.set(d.id, total);
       }
       if (layoutChanged && !this.userMoved) this.fit();
     }
@@ -111,6 +131,20 @@
     }
     setSettings(s) {
       this.settings = s || null;
+    }
+    // Status koneksi aplikasi sosmed (dipakai Manager Hubungan Eksternal & Manajer Sosmed).
+    setSocial(s) {
+      const before = this._extReady;
+      this.social = s || null;
+      this._extReady = this._platformReady('youtube');
+      if (before === false && this._extReady) this.extNews = { text: '✅ Koneksi YouTube siap dipakai semua divisi', until: this.t + 6 };
+    }
+    _platformReady(id) {
+      const s = this.social;
+      if (!s) return true; // belum tahu: jangan menakut-nakuti
+      if (s.mock) return true;
+      const st = s.setup || {};
+      return !!(s.secrets && st.publicUrl && st.publicUrl.value && st[id] && st[id].configured);
     }
     setAssistant(a) {
       const prev = this.assistant;
@@ -134,6 +168,14 @@
       const reply = { redo: '🔁 Siap, saya kerjakan ulang!', directive: '👍 Siap, CEO!', note: '📌 Dicatat, CEO!' }[kind] || '👍 Siap!';
       this.memos.push({ from, to, t0: this.t, dur: 1.4, key: `${divisionId}:${si}`, reply });
       this.ceoNews = { text: `📣 Arahan untuk ${STATIONS[si].label} · ${room.div.name}`, until: this.t + 2.5 };
+    }
+
+    // Kabar dari Manajer Sosmed (SSE "publish"): reaksi singkat di atas kepalanya.
+    publishEvent(ev) {
+      if (!ev || !this.roomById || !this.roomById.has(ev.divisionId)) return;
+      const name = { youtube: 'YouTube', instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' }[ev.platform] || 'sosmed';
+      const text = { published: `🎉 Tayang di ${name}!`, failed: '😥 Upload gagal', scheduled: '⏰ Dijadwalkan', rejected: '🗑️ Tidak diunggah', waiting: '✋ Butuh persetujuan', uploading: `⬆️ Mengunggah ke ${name}…` }[ev.event];
+      if (text) this.reactions.set(`${ev.divisionId}:${SOCIAL_IDX}`, { text, until: this.t + 3.5 });
     }
 
     _layout() {
@@ -200,12 +242,20 @@
         const from = Math.min(prev.stageIndex, STATIONS.length - 1);
         const st = STATIONS[from];
         const done = job.stageIndex >= STATIONS.length;
-        const target = done ? SHELF.hand : STATIONS[job.stageIndex].hand;
+        // Lolos QC dan divisi memakai sosmed → berkas dibawa ke meja Manajer Sosmed, bukan ke rak.
+        const toSocial = done && onDesk(job);
+        const target = toSocial ? SOCIAL.hand : done ? SHELF.hand : STATIONS[job.stageIndex].hand;
         this._queueAnim(room, from, job.id, [st.seat, HUB, target, HUB, st.seat], {
           carryFrom: 0,
           revealAfter: 1,
-          confetti: done,
+          confetti: done && !toSocial,
         });
+        return;
+      }
+      // Sudah tayang → Manajer Sosmed membawa berkas ke rak.
+      const pubNow = job.publish ? job.publish.status : null;
+      if (job.status === 'done' && !['published', 'partial'].includes(prev.pub) && ['published', 'partial'].includes(pubNow)) {
+        this._queueAnim(room, SOCIAL_IDX, job.id, [SOCIAL.seat, SHELF.hand, SOCIAL.seat], { carryFrom: 0, revealAfter: 0, confetti: true });
       }
     }
 
@@ -288,7 +338,7 @@
         const t = Math.min(1, a.prog);
         return { x: leg.a.x + (leg.b.x - leg.a.x) * t, y: leg.a.y + (leg.b.y - leg.a.y) * t, walking: true, carry: leg.carry, dir: leg.b, from: leg.a, anim: a };
       }
-      const st = STATIONS[si];
+      const st = stationAt(si);
       return { x: st.seat.x, y: st.seat.y, walking: false };
     }
 
@@ -458,6 +508,8 @@
 
       // Lapisan layar (label, gelembung)
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (const fn of this._pendingTags || []) overlays.push({ prio: 1, draw: fn });
+      this._pendingTags = [];
       overlays.sort((a, b) => (a.prio || 0) - (b.prio || 0));
       for (const o of overlays) o.draw();
     }
@@ -590,7 +642,27 @@
         this.box(ox + 3.6, oy + 3.8, 0, 2.8, 1.1, 24, '#5b3416', { top: '#7c4a24' });
         this.box(ox + 4.0, oy + 4.0, 24, 0.7, 0.5, 2, '#e5e7eb');
         this.box(ox + 5.4, oy + 4.6, 24, 0.6, 0.12, 7, '#ca8a04');
+        // Tuas jeda darurat sosmed: turun & menyala merah saat semua upload dijeda.
+        const pausedAll = !!(this.settings && this.settings.social && this.settings.social.pausedAll);
+        this.box(ox + 6.0, oy + 4.0, 24, 0.3, 0.3, 4, '#7f1d1d', { top: '#991b1b' });
+        const base = W(6.15, 4.15, 28);
+        const tip = pausedAll ? W(6.45, 4.15, 34) : W(6.15, 4.15, 44);
+        c.strokeStyle = '#94a3b8';
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(base.x, base.y);
+        c.lineTo(tip.x, tip.y);
+        c.stroke();
+        c.fillStyle = pausedAll ? (Math.sin(t * 6) > 0 ? '#ef4444' : '#fca5a5') : '#dc2626';
+        c.beginPath();
+        c.arc(tip.x, tip.y, 3.2, 0, Math.PI * 2);
+        c.fill();
       });
+      if (this.settings && this.settings.social && this.settings.social.pausedAll) {
+        const lp = W(6.15, 4.15, 70);
+        const lq = this.toScreen(lp.x, lp.y);
+        overlays.push({ prio: 3, draw: () => this._tag(lq.x, lq.y, '🛑 Semua sosmed dijeda', true) });
+      }
       // Sofa tamu
       add(8.2 + 6.4, () => {
         this.box(ox + 7.2, oy + 6.0, 0, 2.0, 0.9, 12, '#1e3a8a');
@@ -673,6 +745,54 @@
         }
         if (this.cam.zoom > 0.75) overlays.push({ prio: 0, draw: () => this._tag(sp.x, sp.y + 64, '🤖 Asisten') });
       });
+      // Manager Hubungan Eksternal: meja kecil dengan globe & laptop; mengurus koneksi aplikasi ke platform luar.
+      add(2.1 + 6.15, () => {
+        this.box(ox + 1.4, oy + 5.8, 0, 1.5, 0.7, 22, '#5b3416', { top: '#7c4a24' });
+        // laptop
+        this.box(ox + 2.15, oy + 5.95, 22, 0.55, 0.35, 1.5, '#cbd5e1');
+        this.box(ox + 2.15, oy + 5.92, 23.5, 0.55, 0.06, 11, '#1f2937', { faceY: this._extReady === false ? (Math.sin(t * 5) > 0 ? '#f59e0b' : '#78350f') : '#0e7490' });
+        // globe
+        const g = W(1.75, 6.15, 31);
+        c.fillStyle = '#78350f';
+        c.fillRect(g.x - 1, g.y + 5, 2, 4);
+        const grad = c.createRadialGradient(g.x - 2, g.y - 2, 1, g.x, g.y, 7);
+        grad.addColorStop(0, '#7dd3fc');
+        grad.addColorStop(1, '#0369a1');
+        c.fillStyle = grad;
+        c.beginPath();
+        c.arc(g.x, g.y, 6.5, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = '#4ade80';
+        c.lineWidth = 1.4;
+        c.beginPath();
+        c.arc(g.x + Math.sin(t * 0.8) * 2.5, g.y - 1, 2.6, 0, Math.PI * 2);
+        c.stroke();
+      });
+      add(2.1 + 5.35, () => {
+        const p = W(2.1, 5.35, 0);
+        const warn = this._extReady === false;
+        const bob = Math.sin(t * (warn ? 4 : 2) + 2) * (warn ? 0.9 : 0.6);
+        this._person(p.x, p.y, { shirt: '#0e7490', hair: '#3f2a1d', skin: '#c68642', back: false, bob, walking: false });
+        // lanyard ID
+        c.fillStyle = '#facc15';
+        c.fillRect(p.x - 2, p.y - 22 + bob, 4, 5);
+        const sp = this.toScreen(p.x, p.y - 46);
+        this.hits.push({ x: sp.x, y: sp.y + 20, r: 24, external: true });
+        if (this.extNews && t < this.extNews.until) {
+          const txt = this.extNews.text;
+          overlays.push({ prio: 3, draw: () => this._tag(sp.x, sp.y - 22, txt, true) });
+        } else if (warn) {
+          overlays.push({ prio: 3, draw: () => this._tag(sp.x, sp.y - 22, '⚠️ Koneksi YouTube belum disetup', true) });
+        } else {
+          let ib = this._extIdle;
+          if (!ib || t > ib.until + 16) {
+            const msgs = ['🤝 Semua koneksi aman', '🌐 Siap hubungkan platform baru', '🔐 Kunci aplikasi tersimpan rapi'];
+            ib = this._extIdle = { start: t + 5, until: t + 8, text: msgs[Math.floor(Math.random() * msgs.length)] };
+          }
+          if (t >= ib.start && t <= ib.until) overlays.push({ prio: 1, draw: () => this._tag(sp.x + 6, sp.y - 18, ib.text, true) });
+        }
+        if (this.cam.zoom > 0.75) overlays.push({ prio: 0, draw: () => this._tag(sp.x, sp.y + 64, '🤝 Hub. Eksternal') });
+      });
       objs.sort((a, b) => a.depth - b.depth);
       for (const o of objs) o.fn();
 
@@ -717,6 +837,31 @@
       c.transform(1, 0.5, 0, 1, o.x, o.y);
       fn(c, wTiles * 32, h);
       c.restore();
+    }
+
+    // Gambar di bidang dinding yang sejajar sumbu y (dinding kiri, menghadap kanan): mulai dari ujung depan
+    // (yFront) ke belakang; 1 tile = 32 px ke kanan, z ke bawah. fn(ctx, lebar, tinggi).
+    _planeX(x, yFront, zTop, wTiles, h, fn) {
+      const c = this.ctx;
+      const o = P(x, yFront, zTop);
+      c.save();
+      c.transform(1, -0.5, 0, 1, o.x, o.y);
+      fn(c, wTiles * 32, h);
+      c.restore();
+    }
+
+    _thumb(job) {
+      const f = (job.files || []).find((x) => x.name === 'thumbnail.jpg');
+      if (!f) return null;
+      const key = `${job.id}:${Math.round(f.mtime)}`;
+      let img = this.thumbs.get(job.id);
+      if (!img || img.key !== key) {
+        img = new Image();
+        img.key = key;
+        img.src = `/api/jobs/${job.id}/files/thumbnail.jpg?v=${Math.round(f.mtime)}`;
+        this.thumbs.set(job.id, img);
+      }
+      return img.complete && img.naturalWidth ? img : null;
     }
 
     _drawBillboard() {
@@ -1183,18 +1328,106 @@
       add(8.95 + 6.95, () => {
         this.box(ox + 8.6, oy + 6.6, 0, 0.7, 0.7, 18, '#94a3b8');
       });
-      // Rak selesai
+      // Rak = galeri mini: thumbnail video yang sudah tayang, lalu buku untuk video selesai lainnya.
       const doneJobs = jobs.filter((j) => j.status === 'done');
+      const shelved = doneJobs.filter((j) => !hidden.has(j.id) && !onDesk(j));
+      const published = shelved.filter(isPublished).sort((a, b) => (b.publish.publishedAt || 0) - (a.publish.publishedAt || 0));
+      const others = shelved.filter((j) => !isPublished(j));
       add(0.3 + 6.5, () => {
         this.box(ox + 0.02, oy + 5.4, 0, 0.45, 2.2, 66, '#7c4a24');
-        const books = Math.min(doneJobs.length, 12);
         const cols = ['#f43f5e', '#f59e0b', '#10b981', '#3b82f6', '#a855f7', '#14b8a6'];
-        for (let k = 0; k < books; k++) {
-          const yy = 5.55 + (k % 4) * 0.5;
-          const zz = 6 + Math.floor(k / 4) * 20;
-          this.poly([W(0.48, yy, zz), W(0.48, yy + 0.35, zz), W(0.48, yy + 0.35, zz + 16), W(0.48, yy, zz + 16)], cols[k % cols.length]);
+        const items = [...published.slice(0, 8), ...others.slice(0, Math.max(0, 8 - published.length))];
+        items.forEach((j, k) => {
+          const col = k % 4;
+          const row = Math.floor(k / 4);
+          const yFront = oy + 7.5 - col * 0.53;
+          const zTop = 62 - row * 31;
+          if (isPublished(j)) {
+            const img = this._thumb(j);
+            this._planeX(ox + 0.48, yFront, zTop, 0.48, 27, (g, w, h) => {
+              g.fillStyle = '#0f172a';
+              g.fillRect(0, 0, w, h);
+              if (img) {
+                const ar = w / h;
+                const iar = img.naturalWidth / img.naturalHeight;
+                const sw = iar > ar ? img.naturalHeight * ar : img.naturalWidth;
+                const sh = iar > ar ? img.naturalHeight : img.naturalWidth / ar;
+                g.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, 0.8, 0.8, w - 1.6, h - 1.6);
+              } else {
+                g.fillStyle = room.color;
+                g.fillRect(1, 1, w - 2, h - 2);
+              }
+              g.strokeStyle = j.publish.status === 'partial' ? '#f59e0b' : '#facc15';
+              g.lineWidth = 0.8;
+              g.strokeRect(0.4, 0.4, w - 0.8, h - 0.8);
+            });
+          } else {
+            const yy = yFront - 0.4;
+            const zz = zTop - 24;
+            this.poly([W(0.48, yy - oy + 0, zz), W(0.48, yy - oy + 0.35, zz), W(0.48, yy - oy + 0.35, zz + 16), W(0.48, yy - oy, zz + 16)], cols[k % cols.length]);
+          }
+        });
+      });
+      {
+        const sc = W(0.5, 6.5, 40);
+        const ss = this.toScreen(sc.x, sc.y);
+        this.hits.push({ x: ss.x, y: ss.y, r: 26 * Math.max(0.6, this.cam.zoom), shelf: true, divisionId: room.div.id });
+        const totalViews = published.reduce((a, j) => a + viewsOf(j), 0);
+        const lab = W(0.3, 6.5, 82);
+        const ls2 = this.toScreen(lab.x, lab.y);
+        if (doneJobs.length && this.cam.zoom > 0.75) overlays.push({ prio: 1, draw: () => this._tag(ls2.x, ls2.y, `🗂️ Rak video · ${doneJobs.length}${published.length ? ` · 👁 ${fmtViews(totalViews)}` : ''}`) });
+        const news = this.shelfNews.get(room.div.id);
+        if (news && this.t < news.until) overlays.push({ prio: 4, draw: () => this._tag(ls2.x, ls2.y - 22, news.text, true) });
+      }
+
+      // Meja Manajer Sosmed + monitor platform
+      const deskJobs = jobs.filter((j) => onDesk(j) && !hidden.has(j.id));
+      const uploadingJob = deskJobs.find((j) => j.publish.status === 'uploading');
+      const social = room.div.social || {};
+      const paused = !!(this.settings && this.settings.social && this.settings.social.pausedAll) || !!social.paused;
+      add(2.5 + 6.6, () => {
+        this.box(ox + 1.6, oy + 6.2, 0, 1.8, 0.8, 22, '#b7794b');
+        this.box(ox + 2.6, oy + 6.35, 22, 0.75, 0.1, 18, '#1f2937', { faceY: '#1f2937' });
+        this._plane(ox + 2.62, oy + 6.45, 38, 0.71, 14, (g, w, h) => {
+          g.fillStyle = paused ? '#450a0a' : uploadingJob ? '#0b1220' : '#111827';
+          g.fillRect(0, 0, w, h);
+          if (paused) {
+            g.fillStyle = '#ef4444';
+            g.font = 'bold 7px system-ui, sans-serif';
+            g.textAlign = 'center';
+            g.fillText('JEDA', w / 2, h / 2 + 2.5);
+            return;
+          }
+          // Ikon "putar" generik di layar
+          const on = !!uploadingJob || deskJobs.length > 0;
+          g.fillStyle = on ? '#ef4444' : '#475569';
+          roundRect(g, w / 2 - 7, h / 2 - 4.5, 14, 9, 2.5);
+          g.fill();
+          g.fillStyle = '#fff';
+          g.beginPath();
+          g.moveTo(w / 2 - 2, h / 2 - 2.5);
+          g.lineTo(w / 2 + 3, h / 2);
+          g.lineTo(w / 2 - 2, h / 2 + 2.5);
+          g.closePath();
+          g.fill();
+          if (uploadingJob) {
+            const pr = Math.max(...Object.values(uploadingJob.publish.targets).map((t) => (t.status === 'uploading' ? t.progress || 0 : 0)));
+            g.fillStyle = '#334155';
+            g.fillRect(2, h - 3, w - 4, 2);
+            g.fillStyle = '#22c55e';
+            g.fillRect(2, h - 3, (w - 4) * pr, 2);
+          }
+        });
+        if (uploadingJob && Math.random() < 0.08) {
+          const sp = W(2.9, 6.4, 46);
+          this.particles.push({ x: sp.x, y: sp.y, vx: 14 + Math.random() * 14, vy: -26 - Math.random() * 14, life: 1.6, max: 1.6, text: '▶️', size: 10 });
         }
       });
+      if (paused) {
+        const pp = W(3.0, 6.4, 62);
+        const ps = this.toScreen(pp.x, pp.y);
+        overlays.push({ prio: 2, draw: () => this._tag(ps.x, ps.y, '🛑 Sosmed dijeda', true) });
+      }
       // Tanaman
       add(9.4 + 0.6, () => {
         this.box(ox + 9.2, oy + 0.4, 0, 0.45, 0.45, 16, '#c2410c');
@@ -1208,12 +1441,15 @@
       });
 
       // Token / berkas pekerjaan
-      const visibleJobs = jobs.filter((j) => !hidden.has(j.id) && j.status !== 'cancelled' && j.status !== 'done');
+      const visibleJobs = jobs.filter((j) => !hidden.has(j.id) && j.status !== 'cancelled' && (j.status !== 'done' || onDesk(j)));
       const stacks = new Map();
       for (const j of visibleJobs) {
         let spot;
         let kind = j.status;
-        if (j.stageIndex === 0 && j.status === 'queued' && (!j.stages || j.stages.brainstorm.status === 'pending')) spot = { ...INBOX.drop, key: 'inbox' };
+        if (onDesk(j)) {
+          spot = { ...SOCIAL.drop, key: 'social' };
+          kind = `pub:${j.publish.status}`;
+        } else if (j.stageIndex === 0 && j.status === 'queued' && (!j.stages || j.stages.brainstorm.status === 'pending')) spot = { ...INBOX.drop, key: 'inbox' };
         else {
           const st = STATIONS[Math.min(j.stageIndex, STATIONS.length - 1)];
           spot = { ...st.drop, key: st.id };
@@ -1283,6 +1519,56 @@
         });
       });
 
+      // Manajer Sosmed
+      {
+        const si = SOCIAL_IDX;
+        const st = SOCIAL;
+        const sMan = this._staffState(room, si);
+        add(sMan.x + sMan.y, () => {
+          const p = W(sMan.x, sMan.y, 0);
+          let back = st.back;
+          let flip = false;
+          if (sMan.walking) {
+            const sd = P(sMan.dir.x - sMan.from.x, sMan.dir.y - sMan.from.y);
+            back = sd.y < 0;
+            flip = sd.x < 0;
+          }
+          const working = !!uploadingJob && !sMan.walking;
+          const bob = working ? Math.sin(t * 9 + 4) * 1.3 : Math.sin(t * 2 + 4) * 0.6;
+          const staffKey = `${room.div.id}:${si}`;
+          if (this.selectedStaff === staffKey) this._ring(p.x, p.y, '#38bdf8');
+          this._person(p.x, p.y, { ...st.look, back, flip, bob, walkPhase: sMan.walking ? t * 14 : 0, walking: sMan.walking, carry: sMan.carry });
+          const sp = this.toScreen(p.x, p.y - 46);
+          this.hits.push({ x: sp.x, y: sp.y + 22, r: 24, staff: { divisionId: room.div.id, stage: si } });
+          const react = this.reactions.get(staffKey);
+          if (react && this.t < react.until) overlays.push({ prio: 4, draw: () => this._tag(sp.x, sp.y - 30, react.text, true) });
+          if (sMan.walking) return;
+          const waiting = deskJobs.filter((j) => j.publish.status === 'waiting_approval').length;
+          const failedJob = deskJobs.find((j) => j.publish.status === 'failed');
+          const wantsYt = (social.targets || []).includes('youtube');
+          const needSetup = wantsYt && !this._platformReady('youtube');
+          const ytAcc = (social.accounts || {}).youtube || {};
+          const needConnect = wantsYt && !needSetup && (!ytAcc.connected || !!ytAcc.error);
+          if (uploadingJob) {
+            const tgt = Object.entries(uploadingJob.publish.targets).find(([, x]) => x.status === 'uploading');
+            const pct = tgt ? Math.round((tgt[1].progress || 0) * 100) : 0;
+            const fake = { title: uploadingJob.title || uploadingJob.topic, activity: `Mengunggah ke ${tgt ? ({ youtube: 'YouTube', instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' }[tgt[0]] || tgt[0]) : 'sosmed'} · ${pct}%` };
+            overlays.push({ prio: 2, draw: () => this._bubble(sp.x, sp.y - 6, fake, st, '#8b5cf6', false, false, { divisionId: room.div.id, stage: si }) });
+          } else if (failedJob) {
+            const fake = { title: failedJob.title || failedJob.topic, error: failedJob.publish.error || Object.values(failedJob.publish.targets).map((x) => x.error).filter(Boolean)[0] || 'Upload gagal' };
+            overlays.push({ prio: 2, draw: () => this._bubble(sp.x, sp.y - 6, fake, st, '#ef4444', false, true, { divisionId: room.div.id, stage: si }) });
+          } else if (needSetup) {
+            overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, '⚠️ Minta Hub. Eksternal setup YouTube', true) });
+          } else if (needConnect) {
+            overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, '🔌 Akun YouTube belum dihubungkan', true) });
+          } else if (waiting) {
+            overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, `✋ ${waiting} menunggu persetujuan`, true) });
+          } else {
+            this._idleBubble(room, si, sp, overlays);
+          }
+        });
+      }
+
       objs.sort((a, b) => a.depth - b.depth);
       for (const o of objs) o.fn();
 
@@ -1297,7 +1583,7 @@
         draw: () => this._roomLabel(ls.x, ls.y, room, `⚙️ ${running} jalan · ⏳ ${queued} antre · ✔ ${doneJobs.length} selesai${failed ? ` · ❗${failed}` : ''}`),
       });
       if (this.cam.zoom > 0.75) {
-        for (const st of STATIONS) {
+        for (const st of [...STATIONS, SOCIAL]) {
           const tp = W(st.tag.x, st.tag.y, 0);
           const q = this.toScreen(tp.x, tp.y);
           overlays.push({ prio: 0, draw: () => this._tag(q.x, q.y, `${st.emoji} ${st.label}`) });
@@ -1317,7 +1603,8 @@
       const p = P(room.ox + x, room.oy + y, z);
       const sel = job.id === this.selectedJob;
       if (sel) this._ring(p.x, p.y + 2, '#facc15');
-      const col = kind === 'error' ? '#ef4444' : kind === 'running' ? '#fbbf24' : '#fde68a';
+      const pub = String(kind).startsWith('pub:') ? kind.slice(4) : null;
+      const col = kind === 'error' || pub === 'failed' ? '#ef4444' : kind === 'running' || pub === 'uploading' ? '#fbbf24' : pub ? '#c4b5fd' : '#fde68a';
       // Map berkas kecil
       c.fillStyle = shade(col.startsWith('#') ? col : '#fbbf24', -0.25);
       c.fillRect(p.x - 9, p.y - 12, 7, 3);
@@ -1330,6 +1617,27 @@
         c.font = '11px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
         c.textAlign = 'center';
         c.fillText(kind === 'error' ? '❗' : '⏳', p.x + 10, p.y - 12 + Math.sin(this.t * 3) * 1.5);
+      }
+      if (pub) {
+        c.font = '11px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+        c.textAlign = 'center';
+        const icon = { waiting_approval: '✋', scheduled: '⏰', failed: '❗', uploading: '' }[pub] || '';
+        if (icon) c.fillText(icon, p.x + 11, p.y - 12 + Math.sin(this.t * 3) * 1.5);
+        if (pub === 'uploading') {
+          const pr = Math.max(0, ...Object.values(job.publish.targets).map((t) => (t.status === 'uploading' ? t.progress || 0 : 0)));
+          c.fillStyle = '#1f2937';
+          c.fillRect(p.x - 10, p.y + 3, 20, 3);
+          c.fillStyle = '#22c55e';
+          c.fillRect(p.x - 10, p.y + 3, 20 * pr, 3);
+        }
+        if (pub === 'scheduled' && job.publish.scheduledAt && this.cam.zoom > 0.9) {
+          const d = new Date(job.publish.scheduledAt);
+          const today = new Date().toDateString() === d.toDateString();
+          const label = `⏰ ${today ? '' : d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short' }) + ' '}${d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`;
+          const q = this.toScreen(p.x, p.y - 22);
+          this._pendingTags = this._pendingTags || [];
+          this._pendingTags.push(() => this._tag(q.x, q.y, label));
+        }
       }
       const s = this.toScreen(p.x, p.y - 5);
       this.hits.push({ x: s.x, y: s.y, r: 16, jobId: job.id, token: true });
@@ -1401,6 +1709,22 @@
           c.lineWidth = 0.8;
           c.strokeRect(-4.6, -37 + by, 3.8, 3.4);
           c.strokeRect(0.8, -37 + by, 3.8, 3.4);
+        }
+      }
+      if (o.headset) {
+        c.strokeStyle = '#111827';
+        c.lineWidth = 1.6;
+        c.beginPath();
+        c.arc(0, -37 + by, 8.6, Math.PI * 1.05, Math.PI * 1.95);
+        c.stroke();
+        c.fillStyle = '#111827';
+        c.fillRect(-9.5, -38 + by, 3, 5);
+        c.fillRect(6.5, -38 + by, 3, 5);
+        if (!o.back) {
+          c.beginPath();
+          c.moveTo(-8, -34 + by);
+          c.quadraticCurveTo(-7, -29 + by, -2, -30 + by);
+          c.stroke();
         }
       }
       if (o.cap) {
@@ -1605,7 +1929,10 @@
       if (token) return call('onSelectJob', token.jobId);
       const staff = near((h) => h.staff && !h.bubble) || near((h) => h.staff && h.bubble);
       if (staff) return call('onSelectStaff', staff.staff.divisionId, staff.staff.stage);
+      const shelf = near((h) => h.shelf);
+      if (shelf) return call('onSelectShelf', shelf.divisionId);
       if (near((h) => h.assistant)) return call('onSelectAssistant');
+      if (near((h) => h.external)) return call('onSelectExternal');
       if (near((h) => h.ceo)) return call('onSelectCeo');
       if (near((h) => h.server)) return call('onSelectServer');
       for (const h of [...this.hits].reverse()) {
@@ -1665,4 +1992,5 @@
 
   window.Office = Office;
   window.OFFICE_STATIONS = STATIONS;
+  window.OFFICE_SOCIAL = SOCIAL;
 })();

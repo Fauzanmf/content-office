@@ -19,7 +19,10 @@
     sessions: [],
     settings: null,
     assistant: { busy: false, activity: '', messages: [], hasSession: false },
-    tab: 'command',
+    tab: null, // tab yang sedang terbuka di modal; null = modal tertutup
+    social: null,
+    sosmed: { divisionId: null, view: 'queue', jobId: null, staff: false, formFor: null },
+    shelf: { divisionId: null, jobId: null, filter: '' },
   };
 
   // ---------- util ----------
@@ -73,7 +76,9 @@
       switchTab('command');
       office.focusDivision(id);
     },
-    onSelectStaff: (divisionId, stage) => openStaff(divisionId, stage),
+    onSelectStaff: (divisionId, stage) => (stage === 4 ? openSocial(divisionId, { staff: true, view: 'queue' }) : openStaff(divisionId, stage)),
+    onSelectShelf: (divisionId) => openShelf(divisionId),
+    onSelectExternal: () => openExternal(),
     onSelectCeo: () => {
       if (S.selectedJob) closeJob();
       switchTab('ceo');
@@ -146,13 +151,17 @@
         S.sessions = st.sessions || [];
         S.monitor = st.monitor;
         S.assistant = st.assistant || S.assistant;
+        S.social = st.social || null;
         office.setSettings(S.settings);
+        office.setSocial(S.social);
         office.setUsage(S.usage);
         office.setMonitor(S.monitor);
         office.setAssistant(S.assistant);
         office.setData(S.divisions, jobsSorted(), true, S.rules);
         renderAll();
         renderCompany(true);
+        renderSocial();
+        handleOauthReturn();
         renderAssistant();
         renderServer();
       } else if (msg.type === 'job') {
@@ -194,6 +203,13 @@
         S.settings = msg.settings;
         office.setSettings(S.settings);
         renderCompany(false);
+        renderSocial();
+      } else if (msg.type === 'social') {
+        S.social = msg.social;
+        office.setSocial(S.social);
+        renderSocial();
+      } else if (msg.type === 'publish') {
+        office.publishEvent(msg);
       }
     };
     es.onerror = () => {
@@ -227,6 +243,7 @@
       renderJobList();
       if (S.selectedJob && (changedJobs.has(S.selectedJob) || !changedJobs.size)) renderJobDetail();
       if (S.staff) renderStaff();
+      renderSocial();
       changedJobs = new Set();
     });
   }
@@ -253,7 +270,7 @@
       b.textContent = '◐ SIMULASI';
       b.className = 'badge sim';
     } else {
-      b.textContent = '✕ Claude Code tidak ditemukan';
+      b.textContent = 'Claude Code tidak ditemukan';
       b.className = 'badge bad';
       banner.textContent = 'Claude Code belum terpasang atau belum login di server. Pekerjaan akan gagal sampai ini diperbaiki (lihat README).';
       banner.classList.remove('hidden');
@@ -267,10 +284,10 @@
     const box = $('stats');
     box.replaceChildren(
       ...[
-      el('span', { text: `🏷️ ${S.divisions.length} divisi` }),
-      el('span', { text: `⚙️ ${c('running')} jalan` }),
-      el('span', { text: `⏳ ${c('queued')} antre` }),
-      el('span', { text: `✔ ${c('done')} selesai` }),
+      el('span', { text: `${S.divisions.length} divisi` }),
+      el('span', { text: `${c('running')} jalan` }),
+      el('span', { text: `${c('queued')} antre` }),
+      el('span', { text: `${c('done')} selesai` }),
       cost ? el('span', { title: 'Estimasi biaya dari Claude Code', text: `≈ $${cost.toFixed(2)}` }) : null,
       S.monitor
         ? el('span', {
@@ -278,7 +295,7 @@
             title: 'Keadaan server · klik untuk membuka Ruang Server',
             style: 'cursor:pointer',
             onclick: () => (switchTab('server'), office.focusServer()),
-            text: `🖥️ CPU ${Math.round(S.monitor.cpu)}% · RAM ${Math.round(S.monitor.mem.pct)}%${S.monitor.warnings.length ? ` · ⚠️ ${S.monitor.warnings.length}` : ''}`,
+            text: `CPU ${Math.round(S.monitor.cpu)}% · RAM ${Math.round(S.monitor.mem.pct)}%${S.monitor.warnings.length ? ` · ${S.monitor.warnings.length} peringatan` : ''}`,
           })
         : null,
       ].filter(Boolean),
@@ -289,23 +306,79 @@
     dot.classList.toggle('bad', w.some((x) => x.level === 'bad'));
   }
 
-  // ---------- tab ----------
+  // ---------- menu samping + modal ----------
+  // Semua panel tampil di satu modal. Bisa dibuka dari menu samping atau dengan mengklik karakter/benda di kantor.
+  const TAB_TITLE = {
+    command: 'Perintah kerja',
+    jobs: 'Pekerjaan',
+    ceo: 'Ruang CEO',
+    social: 'Manajer Sosmed',
+    shelf: 'Rak Video',
+    external: 'Manager Hubungan Eksternal',
+    assistant: 'Asisten CEO',
+    server: 'Ruang Server',
+    staff: 'Arahan staf',
+  };
   function switchTab(name) {
     if (name !== 'staff' && S.staff) {
       S.staff = null;
       office.selectStaff(null);
     }
+    const reopen = S.tab !== name;
     S.tab = name;
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
+    $('modalTitle').textContent = TAB_TITLE[name] || '';
+    $('modal').classList.remove('hidden');
+    $('modal').setAttribute('aria-hidden', 'false');
+    if (reopen) document.querySelector('.modal-body').scrollTop = 0;
+    document.querySelectorAll('.tab').forEach((t) => {
+      const on = t.dataset.tab === name;
+      t.classList.toggle('active', on);
+      if (on) t.setAttribute('aria-current', 'page');
+      else t.removeAttribute('aria-current');
+    });
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('hidden', p.id !== `tab-${name}`));
     if (name === 'server') renderServer();
     if (name === 'assistant') renderAssistant(true);
+    if (name === 'shelf') renderShelf();
+    if (name === 'external') renderExternal();
+    if (name === 'social') renderSocial();
+    else if (S.sosmed && S.sosmed.staff) {
+      S.sosmed.staff = false;
+      office.selectStaff(null);
+    }
   }
-  document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => switchTab(t.dataset.tab)));
+  function closeModal() {
+    if (!S.tab) return;
+    S.tab = null;
+    $('modal').classList.add('hidden');
+    $('modal').setAttribute('aria-hidden', 'true');
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    if (S.staff) {
+      S.staff = null;
+      office.selectStaff(null);
+    }
+    if (S.sosmed && S.sosmed.staff) {
+      S.sosmed.staff = false;
+      office.selectStaff(null);
+    }
+    if (S.selectedJob) closeJob();
+  }
+  // Klik menu yang sedang terbuka = tutup modal.
+  document.querySelectorAll('.tab').forEach((t) => (t.onclick = () => (S.tab === t.dataset.tab ? closeModal() : switchTab(t.dataset.tab))));
+  $('modalClose').onclick = closeModal;
+  $('modal').addEventListener('mousedown', (e) => {
+    if (e.target === $('modal')) closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('viewer').classList.contains('hidden')) $('viewer').classList.add('hidden');
+    else if (!$('dialog').classList.contains('hidden')) closeDialog();
+    else closeModal();
+  });
 
   // ---------- perintah ----------
   function renderDivisionSelects() {
-    for (const [id, emptyLabel] of [['cmdDivision', null], ['jobFilter', 'Semua divisi'], ['ruleScope', '🌐 Semua niche']]) {
+    for (const [id, emptyLabel] of [['cmdDivision', null], ['jobFilter', 'Semua divisi'], ['ruleScope', 'Semua niche']]) {
       const sel = $(id);
       const cur = sel.value;
       const opts = [];
@@ -326,7 +399,7 @@
     }
     try {
       const r = await api('/api/jobs', { method: 'POST', body: { divisionId, topic: $('cmdTopic').value, count: $('cmdCount').value } });
-      msg.textContent = `✔ ${r.jobs.length} pekerjaan masuk ke kotak masuk divisi ${divOf(divisionId)?.name || ''}.`;
+      msg.textContent = `${r.jobs.length} pekerjaan masuk ke kotak masuk divisi ${divOf(divisionId)?.name || ''}.`;
       $('cmdTopic').value = '';
       office.focusDivision(divisionId);
       for (const j of r.jobs) S.jobs.set(j.id, j);
@@ -358,7 +431,7 @@
     const d = divOf(divisionId);
     const st = stageInfo(si);
     $('staffNote').value = (d && d.staffNotes && d.staffNotes[st.id]) || '';
-    $('staffNoteTitle').textContent = `📌 Arahan tetap untuk ${st.staff}`;
+    $('staffNoteTitle').textContent = `Arahan tetap untuk ${st.staff}`;
     $('staffText').value = '';
     $('staffMsg').textContent = '';
     $('staffNoteMsg').textContent = '';
@@ -386,7 +459,7 @@
     // Pilihan video (pertahankan pilihan pengguna)
     const sel = $('staffJob');
     const cur = sel.value;
-    const label = { now: '⚙️ sedang di tahap ini', waiting: '⏳ menunggu di meja ini', before: '⏩ belum sampai sini', after: '✔ sudah lewat tahap ini', none: '' };
+    const label = { now: 'sedang di tahap ini', waiting: 'menunggu di meja ini', before: 'belum sampai sini', after: 'sudah lewat tahap ini', none: '' };
     sel.replaceChildren(
       ...(jobs.length ? jobs.slice(0, 60).map((j) => el('option', { value: j.id, text: `${j.title || j.topic || 'Ide baru'} — ${label[relation(j, si)]}` })) : [el('option', { value: '', text: '— belum ada video di divisi ini —' })]),
     );
@@ -411,8 +484,8 @@
     $('staffDirectives').replaceChildren(
       ...dirs.map((x) =>
         el('div', { class: 'directive' }, [
-          el('span', { text: `📨 ${x.text}` }),
-          el('button', { class: 'btn ghost', text: 'Hapus', onclick: () => api(`/api/jobs/${job.id}/directives/${x.id}`, { method: 'DELETE' }).catch((e) => alert(e.message)) }),
+          el('span', { text: x.text }),
+          el('button', { class: 'btn small quiet danger', text: 'Hapus', onclick: () => api(`/api/jobs/${job.id}/directives/${x.id}`, { method: 'DELETE' }).catch((e) => alert(e.message)) }),
         ]),
       ),
     );
@@ -436,7 +509,7 @@
       S.jobs.set(j.id, j);
       S.staff.jobPicked = true;
       $('staffText').value = '';
-      $('staffMsg').textContent = redo ? `🔁 ${st.staff} mulai mengerjakan ulang.` : `📨 Arahan dititipkan ke ${st.staff}.`;
+      $('staffMsg').textContent = redo ? `${st.staff} mulai mengerjakan ulang.` : `Arahan dititipkan ke ${st.staff}.`;
       renderStaff();
     } catch (err) {
       $('staffMsg').textContent = `Gagal: ${err.message}`;
@@ -449,7 +522,7 @@
     const st = stageInfo(S.staff.si);
     try {
       await api(`/api/divisions/${S.staff.divisionId}/staff/${st.id}`, { method: 'PUT', body: { text: $('staffNote').value } });
-      $('staffNoteMsg').textContent = $('staffNote').value.trim() ? '📌 Arahan tetap disimpan.' : 'Arahan tetap dikosongkan.';
+      $('staffNoteMsg').textContent = $('staffNote').value.trim() ? 'Arahan tetap disimpan.' : 'Arahan tetap dikosongkan.';
     } catch (err) {
       $('staffNoteMsg').textContent = `Gagal: ${err.message}`;
     }
@@ -465,18 +538,18 @@
     const sorted = [...S.rules].sort((a, b) => (a.type === b.type ? a.createdAt - b.createdAt : a.type === 'do' ? -1 : 1));
     box.replaceChildren(
       ...sorted.map((r) => {
-        const scope = r.scope === 'all' ? '🌐 Semua niche' : `🏷️ Hanya ${divOf(r.scope)?.name || '(divisi terhapus)'}`;
+        const scope = r.scope === 'all' ? 'Berlaku untuk semua niche' : `Hanya divisi ${divOf(r.scope)?.name || '(terhapus)'}`;
         return el('div', { class: `rule ${r.type}${r.active === false ? ' off' : ''}` }, [
-          el('span', { text: r.type === 'do' ? '✅' : '⛔' }),
+          el('span', { class: 'rtype', text: r.type === 'do' ? 'Lakukan' : 'Jangan' }),
           el('div', { class: 'rtext' }, [r.text, el('span', { class: 'rscope', text: `${scope}${r.active === false ? ' · nonaktif' : ''}` })]),
           el('button', {
-            class: 'btn ghost',
+            class: 'btn small ghost',
             title: r.active === false ? 'Aktifkan' : 'Nonaktifkan sementara',
             text: r.active === false ? 'Aktifkan' : 'Jeda',
             onclick: () => api(`/api/rules/${r.id}`, { method: 'PUT', body: { active: r.active === false } }).catch((e) => alert(e.message)),
           }),
           el('button', {
-            class: 'btn danger',
+            class: 'btn small quiet danger',
             text: 'Hapus',
             onclick: () => confirm('Hapus aturan ini?') && api(`/api/rules/${r.id}`, { method: 'DELETE' }).catch((e) => alert(e.message)),
           }),
@@ -508,15 +581,20 @@
       ...S.divisions.map((d) => {
         const js = all.filter((j) => j.divisionId === d.id);
         const act = js.filter((j) => ['queued', 'running'].includes(j.status)).length;
+        const done = js.filter((j) => j.status === 'done').length;
         return el('div', { class: 'item', onclick: () => office.focusDivision(d.id) }, [
-          el('div', { class: 'item-head' }, [el('span', { class: 'dot', style: `background:${d.color}` }), el('span', { class: 'item-title', text: d.name }), el('span', { class: 'pill', text: `${d.format} · ${d.duration}s` })]),
+          el('div', { class: 'item-head' }, [el('span', { class: 'dot', style: `background:${d.color}` }), el('span', { class: 'item-title', text: d.name }), el('span', { class: 'pill', text: `${d.format} · ${d.duration} dtk` })]),
           el('div', { class: 'item-sub', text: d.niche }),
-          el('div', { class: 'item-sub', text: `${act} aktif · ${js.filter((j) => j.status === 'done').length} selesai${d.style ? ` · gaya: ${d.style}` : ''}${d.channel ? ` · ${d.channel}` : ''}` }),
+          el('div', { class: 'facts' }, [
+            el('span', {}, [el('b', { text: String(act) }), ' aktif']),
+            el('span', {}, [el('b', { text: String(done) }), ' selesai']),
+            d.channel ? el('span', { text: d.channel }) : null,
+          ]),
           el('div', { class: 'item-actions' }, [
-            el('button', { class: 'btn small', text: '▶ Perintah', onclick: (e) => (e.stopPropagation(), ($('cmdDivision').value = d.id), switchTab('command')) }),
+            el('button', { class: 'btn small primary', text: 'Beri perintah', onclick: (e) => (e.stopPropagation(), ($('cmdDivision').value = d.id), switchTab('command')) }),
             el('button', { class: 'btn small ghost', text: 'Edit', onclick: (e) => (e.stopPropagation(), openDivisionForm(d)) }),
             el('button', {
-              class: 'btn small danger',
+              class: 'btn small quiet danger push',
               text: 'Hapus',
               onclick: async (e) => {
                 e.stopPropagation();
@@ -597,6 +675,24 @@
     );
   }
 
+  // Teks panjang: tampil ringkas, sisanya di balik "Selengkapnya".
+  function longText(text, limit = 140) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    if (t.length <= limit) return el('div', { class: 'clamp', text: t });
+    return el('details', { class: 'more' }, [el('summary', { text: `${t.slice(0, limit).trimEnd()}… Selengkapnya` }), el('div', { text: t })]);
+  }
+  // Daftar fakta: label di kiri, nilai di kanan. Baris kosong dibuang.
+  function kv(rows) {
+    const dl = el('dl', { class: 'kv' });
+    for (const [k, v] of rows) {
+      if (v == null || v === '') continue;
+      dl.append(el('dt', { text: k }), el('dd', { text: String(v) }));
+    }
+    return dl;
+  }
+  const section = (title, body, extra) => el('section', { class: 'sec' }, [el('h4', {}, [title, extra || null]), ...[].concat(body)]);
+
   function renderJobList() {
     const box = $('jobList');
     if (S.selectedJob) return;
@@ -620,8 +716,8 @@
             el('span', { class: 'item-title', text: j.title || j.topic || 'Ide baru (sedang dipikirkan)' }),
             el('span', { class: `pill ${j.status}`, text: STATUS_LABEL[j.status] || j.status }),
           ]),
-          el('div', { class: 'item-sub', text: `${d?.name || 'Divisi terhapus'} · ${fmtTime(j.createdAt)}` }),
-          el('div', { class: 'item-sub', text: j.activity || '' }),
+          el('div', { class: 'item-sub one', text: `${d?.name || 'Divisi terhapus'} · ${fmtTime(j.createdAt)}` }),
+          j.error ? el('div', { class: 'item-sub', style: 'color:#fca5a5', text: j.error }) : j.activity ? el('div', { class: 'item-sub', text: j.activity }) : null,
           stepBars(j),
         ]);
       }),
@@ -670,9 +766,9 @@
       { class: 'timeline' },
       S.stages.map((s) => {
         const st = job.stages?.[s.id] || {};
-        const icon = { done: '✅', running: '⚙️', error: '❌', pending: '⬜' }[st.status] || '⬜';
+        const status = st.status || 'pending';
         const dur = st.startedAt ? fmtDur((st.endedAt || Date.now()) - st.startedAt) : '';
-        return el('div', { class: 'tl' }, [el('span', { text: icon }), el('span', { class: 'name', text: `${s.name} — ${s.staff}` }), el('span', { class: 'muted small', text: dur })]);
+        return el('div', { class: 'tl' }, [el('span', { class: `tl-dot ${status}`, title: status }), el('span', { class: 'name', text: `${s.name} · ${s.staff}` }), el('span', { class: 'muted small', text: dur })]);
       }),
     );
   }
@@ -681,12 +777,12 @@
     const items = [];
     S.stages.forEach((s, si) => {
       for (const d of (job.directives && job.directives[s.id]) || []) {
-        items.push(el('div', { class: 'directive', style: 'cursor:pointer', title: `Buka dialog ${s.staff}`, onclick: () => openStaff(job.divisionId, si) }, [el('span', { text: `📨 ${s.staff}: ${d.text}` })]));
+        items.push(el('div', { class: 'directive', style: 'cursor:pointer', title: `Buka dialog ${s.staff}`, onclick: () => openStaff(job.divisionId, si) }, [el('span', { text: `${s.staff}: ${d.text}` })]));
       }
     });
     if (!items.length && !job.revisions) return null;
     return el('div', { class: 'list' }, [
-      el('h4', { style: 'margin:4px 0 0', text: `Arahan CEO${job.revisions ? ` · ${job.revisions} kali revisi` : ''}` }),
+      el('h4', { style: 'margin:0;font-size:13px;color:var(--muted);font-weight:600', text: `Arahan CEO${job.revisions ? ` · ${job.revisions} kali revisi` : ''}` }),
       ...items,
     ]);
   }
@@ -714,16 +810,28 @@
 
     const timeline = buildTimeline(job);
 
-    const actions = el('div', { class: 'row end' }, [
-      ['queued', 'running'].includes(job.status)
-        ? el('button', { class: 'btn small danger', text: '■ Batalkan', onclick: () => api(`/api/jobs/${job.id}/cancel`, { method: 'POST', body: {} }).catch((e) => alert(e.message)) })
+    const running = ['queued', 'running'].includes(job.status);
+    const canPublish = !job.publish && job.status === 'done' && job.qc === 'siap';
+    const actions = el('div', { class: 'actionbar' }, [
+      running ? el('button', { class: 'btn small danger', text: 'Batalkan', onclick: () => api(`/api/jobs/${job.id}/cancel`, { method: 'POST', body: {} }).catch((e) => alert(e.message)) }) : null,
+      ['error', 'cancelled'].includes(job.status) ? el('button', { class: 'btn small primary', text: 'Ulangi', onclick: () => api(`/api/jobs/${job.id}/retry`, { method: 'POST', body: {} }).catch((e) => alert(e.message)) }) : null,
+      canPublish
+        ? el('button', { class: 'btn small primary', text: 'Kirim ke meja Sosmed', onclick: async (e) => {
+            e.target.disabled = true;
+            try {
+              await api(`/api/jobs/${job.id}/publish`, { method: 'POST', body: {} });
+            } catch (err) {
+              alert(err.message);
+              e.target.disabled = false;
+            }
+          } })
         : null,
-      ['error', 'cancelled'].includes(job.status)
-        ? el('button', { class: 'btn small primary', text: '↻ Ulangi', onclick: () => api(`/api/jobs/${job.id}/retry`, { method: 'POST', body: {} }).catch((e) => alert(e.message)) })
-        : null,
-      !['queued', 'running'].includes(job.status)
+      job.publish ? el('span', { class: `pill ${PUB_PILL[job.publish.status] || ''}`, text: PUB_LABEL[job.publish.status] || job.publish.status }) : null,
+      job.publish ? el('button', { class: 'btn small ghost', text: 'Buka di Sosmed', onclick: () => openSocial(job.divisionId, { jobId: job.id }) }) : null,
+      job.status === 'done' || hasVideo(job) ? el('button', { class: 'btn small ghost', text: 'Rak video', onclick: () => openShelf(job.divisionId, job.id) }) : null,
+      !running
         ? el('button', {
-            class: 'btn small ghost',
+            class: 'btn small quiet danger push',
             text: 'Hapus dari daftar',
             onclick: async () => {
               if (!confirm('Hapus pekerjaan ini dari daftar? File di server tidak ikut terhapus.')) return;
@@ -733,42 +841,46 @@
         : null,
     ]);
 
-    const files = el(
-      'div',
-      { class: 'files' },
-      (job.files || []).length
-        ? job.files.map((f) =>
-            el('div', { class: 'file' }, [
-              el('span', { class: 'fname', text: `📄 ${f.name}` }),
-              el('span', { class: 'muted small', text: fmtSize(f.size) }),
-              /\.(md|txt|json|srt|vtt)$/i.test(f.name) ? el('button', { class: 'btn small ghost', text: 'Lihat', onclick: () => viewFile(job, f.name) }) : null,
-              el('a', { class: 'btn small ghost', href: `/api/jobs/${job.id}/files/${encodeURIComponent(f.name)}?download=1`, text: 'Unduh' }),
-            ]),
-          )
-        : [el('div', { class: 'muted small', text: 'Belum ada file.' })],
+    const fileRows = (job.files || []).map((f) =>
+      el('div', { class: 'file' }, [
+        el('span', { class: 'fname', title: f.name, text: f.name }),
+        el('span', { class: 'muted small', text: fmtSize(f.size) }),
+        /\.(md|txt|json|srt|vtt)$/i.test(f.name) ? el('button', { class: 'btn small ghost', text: 'Lihat', onclick: () => viewFile(job, f.name) }) : null,
+        el('a', { class: 'btn small ghost', href: `/api/jobs/${job.id}/files/${encodeURIComponent(f.name)}?download=1`, text: 'Unduh' }),
+      ]),
     );
+    const files = el('div', { class: 'files' }, fileRows.length ? fileRows : [el('div', { class: 'muted small', text: running ? 'File muncul saat tahap produksi selesai.' : 'Tidak ada file untuk pekerjaan ini.' })]);
 
     const log = el('div', { class: 'log' }, (job.log || []).map((l) => `${new Date(l.t).toLocaleTimeString('id-ID')}  ${l.text}\n`).join(''));
+    const logWasOpen = box.querySelector('details.logfold') && box.querySelector('details.logfold').open;
+    const logFold = el('details', { class: 'fold logfold', open: logWasOpen || job.status === 'error' ? '' : undefined }, [
+      el('summary', { text: `Log aktivitas (${(job.log || []).length} baris)` }),
+      el('div', { class: 'fold-body' }, [log, el('a', { class: 'btn small ghost', style: 'align-self:flex-start', href: `/api/jobs/${job.id}/log`, target: '_blank', rel: 'noopener', text: 'Buka log lengkap' })]),
+    ]);
+    const dirs = directivesSummary(job);
 
     box.replaceChildren(
       el('div', { class: 'detail' }, [
-        el('div', { class: 'row' }, [el('button', { class: 'btn small ghost', style: 'flex:0 0 auto', text: '← Kembali', onclick: closeJob }), el('span', {})]),
+        el('div', {}, [el('button', { class: 'btn small ghost', text: 'Kembali ke daftar', onclick: closeJob })]),
         el('div', { class: 'item-head' }, [
           el('span', { class: 'dot', style: `background:${d?.color || '#64748b'}` }),
-          el('h3', { class: 'item-title', text: job.title || job.topic || 'Ide baru (sedang dipikirkan)' }),
+          el('h3', { class: 'item-title', style: 'white-space:normal', text: job.title || job.topic || 'Ide baru (sedang dipikirkan)' }),
           el('span', { class: `pill ${job.status}`, text: STATUS_LABEL[job.status] || job.status }),
         ]),
-        el('div', { class: 'muted small', text: `${d?.name || 'Divisi terhapus'} · dibuat ${fmtTime(job.createdAt)}${job.topic ? ` · arahan: ${job.topic}` : ''}${job.costUsd ? ` · ≈ $${job.costUsd.toFixed(2)}` : ''}` }),
-        job.qc ? el('div', { class: `pill ${job.qc === 'siap' ? 'done' : 'error'}`, style: 'align-self:flex-start', text: job.qc === 'siap' ? 'QC: siap diunggah' : 'QC: perlu perbaikan' }) : null,
-        el('div', { class: 'activity', text: job.error ? `❗ ${job.error}` : job.activity || '' }),
+        kv([
+          ['Divisi', d?.name || 'Divisi terhapus'],
+          ['Dibuat', fmtTime(job.createdAt)],
+          ['Biaya', job.costUsd ? `≈ $${job.costUsd.toFixed(2)}` : ''],
+          ['QC', job.qc ? (job.qc === 'siap' ? 'Siap diunggah' : 'Perlu perbaikan') : ''],
+        ]),
+        job.topic && job.topic !== job.title ? el('div', {}, [el('div', { class: 'muted small', text: 'Arahan' }), longText(job.topic, 160)]) : null,
+        job.error || job.activity ? el('div', { class: 'activity', style: job.error ? 'border-color:rgba(239,68,68,.6);color:#fecaca' : '', text: job.error || job.activity }) : null,
         actions,
         video,
-        timeline,
-        directivesSummary(job),
-        el('h4', { style: 'margin:4px 0 0', text: 'File hasil' }),
-        files,
-        el('div', { class: 'row' }, [el('h4', { style: 'margin:4px 0 0', text: 'Log aktivitas' }), el('a', { class: 'btn small ghost', style: 'flex:0 0 auto', href: `/api/jobs/${job.id}/log`, target: '_blank', rel: 'noopener', text: 'Log lengkap' })]),
-        log,
+        section('Tahapan', timeline),
+        dirs ? el('section', { class: 'sec' }, [dirs]) : null,
+        section('File hasil', files),
+        logFold,
       ]),
     );
     log.scrollTop = keepBottom ? log.scrollHeight : prevScroll;
@@ -780,6 +892,1209 @@
     const tl = $('jobDetail').querySelector('.timeline');
     if (j && j.status === 'running' && tl) tl.replaceWith(buildTimeline(j));
   }, 1000);
+
+  // ---------- Manajer Sosmed ----------
+  const PUB_LABEL = { waiting_approval: 'Menunggu persetujuan', scheduled: 'Terjadwal', uploading: 'Mengunggah', published: 'Tayang', partial: 'Tayang sebagian', failed: 'Gagal', rejected: 'Ditolak', cancelled: 'Dibatalkan' };
+  const PUB_PILL = { waiting_approval: 'queued', scheduled: 'queued', uploading: 'running', published: 'done', partial: 'error', failed: 'error', rejected: 'cancelled', cancelled: 'cancelled' };
+  const TARGET_LABEL = { pending: 'menunggu giliran', uploading: 'mengunggah', done: 'tayang', error: 'gagal, akan dicoba lagi', failed: 'gagal', waiting_account: 'menunggu akun dihubungkan' };
+  const DAY_NAMES = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+  const fmtViews = (n) => new Intl.NumberFormat('id-ID', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
+  const platformsInfo = () => (S.social && S.social.platforms) || [];
+  const pInfo = (id) => platformsInfo().find((p) => p.id === id) || { id, name: id, emoji: '📤' };
+  // Kanal/akun yang terhubung per platform untuk divisi ini, misal "▶️ @kanal-a · 📸 belum terhubung".
+  function chanLabel(d) {
+    const s = d.social || {};
+    const acc = s.accounts || {};
+    const ids = [...new Set([...(s.targets || []), ...Object.keys(acc).filter((p) => acc[p] && acc[p].connected)])];
+    if (!ids.length) return 'belum ada';
+    return ids.map((p) => `${pInfo(p).name}: ${acc[p] && acc[p].connected ? acc[p].name || acc[p].accountId || 'terhubung' : 'belum terhubung'}`).join(' · ');
+  }
+  const viewsOf = (j) => (j.publish ? Object.values(j.publish.stats || {}).reduce((a, s) => a + (s.views || 0), 0) : 0);
+  const socialJobs = (divId) => jobsSorted().filter((j) => j.divisionId === divId && j.publish);
+  const pausedAll = () => !!(S.settings && S.settings.social && S.settings.social.pausedAll);
+  const tzOf = (d) => (d && d.social && d.social.schedule && d.social.schedule.tz) || 'Asia/Jakarta';
+  const fmtAt = (t, d) => new Date(t).toLocaleString('id-ID', { timeZone: tzOf(d), weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const toLocalInput = (t) => {
+    const d = new Date(t);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  };
+
+  function openSocial(divisionId, o = {}) {
+    if (S.selectedJob) closeJob();
+    const d = divOf(divisionId) || S.divisions[0];
+    S.sosmed.divisionId = d ? d.id : null;
+    if (o.view) S.sosmed.view = o.view;
+    S.sosmed.jobId = o.jobId || null;
+    S.sosmed.staff = !!o.staff;
+    S.sosmed.formFor = null;
+    $('socMsg').textContent = o.msg || '';
+    switchTab('social');
+    office.selectStaff(o.staff && d ? `${d.id}:4` : null);
+    if (d) office.focusDivision(d.id);
+  }
+  async function pubAction(job, act, body = {}, okMsg, msgId = 'socMsg') {
+    try {
+      const j = await api(`/api/jobs/${job.id}/publish/${act}`, { method: act === 'meta' ? 'PUT' : 'POST', body });
+      S.jobs.set(j.id, j);
+      if (okMsg) $(msgId).textContent = okMsg;
+      renderSocial();
+    } catch (err) {
+      $(msgId).textContent = `Gagal: ${err.message}`;
+    }
+  }
+
+  function sparkline(history, w = 300, h = 64) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.setAttribute('class', 'spark');
+    const pts = (history || []).filter((p) => Array.isArray(p) && p.length === 2);
+    if (pts.length < 2) {
+      const t = document.createElementNS(NS, 'text');
+      t.setAttribute('x', '8');
+      t.setAttribute('y', String(h / 2 + 4));
+      t.textContent = 'Grafik muncul setelah statistik diambil beberapa kali.';
+      svg.append(t);
+      return svg;
+    }
+    const t0 = pts[0][0];
+    const t1 = pts[pts.length - 1][0] || t0 + 1;
+    const vmax = Math.max(1, ...pts.map((p) => p[1]));
+    const xy = pts.map(([t, v]) => [4 + ((t - t0) / Math.max(1, t1 - t0)) * (w - 8), h - 4 - (v / vmax) * (h - 12)]);
+    const line = document.createElementNS(NS, 'polyline');
+    line.setAttribute('points', xy.map((p) => p.map((n) => n.toFixed(1)).join(',')).join(' '));
+    const area = document.createElementNS(NS, 'polygon');
+    area.setAttribute('points', `${xy[0][0]},${h - 4} ${line.getAttribute('points')} ${xy[xy.length - 1][0]},${h - 4}`);
+    area.setAttribute('class', 'area');
+    svg.append(area, line);
+    return svg;
+  }
+
+  function renderSocialDot() {
+    const waiting = [...S.jobs.values()].filter((j) => j.publish && j.publish.status === 'waiting_approval').length;
+    const failed = [...S.jobs.values()].filter((j) => j.publish && j.publish.status === 'failed').length;
+    const dot = $('socialDot');
+    dot.classList.toggle('hidden', !waiting && !failed && !pausedAll());
+    dot.classList.toggle('bad', !!failed || pausedAll());
+    dot.title = `${waiting} menunggu persetujuan${failed ? ` · ${failed} gagal` : ''}${pausedAll() ? ' · semua dijeda' : ''}`;
+  }
+
+  // Ringkasan + jeda darurat di Ruang CEO.
+  function renderSocialSummary() {
+    const box = $('socialSummary');
+    const today = new Date().toDateString();
+    const rows = S.divisions.map((d) => {
+      const js = socialJobs(d.id);
+      const n = (st) => js.filter((j) => j.publish.status === st).length;
+      const todayPub = js.filter((j) => j.publish.publishedAt && new Date(j.publish.publishedAt).toDateString() === today).length;
+      const acc = (d.social && d.social.accounts) || {};
+      const accErr = Object.values(acc).some((a) => a && a.error);
+      const targets = (d.social && d.social.targets) || [];
+      return el('div', { class: 'item', onclick: () => (n('waiting_approval') || !targets.length ? openSocial(d.id, { view: targets.length ? 'queue' : 'settings' }) : openShelf(d.id)) }, [
+        el('div', { class: 'item-head' }, [
+          el('span', { class: 'dot', style: `background:${d.color}` }),
+          el('span', { class: 'item-title', text: d.name }),
+          d.social && d.social.paused ? el('span', { class: 'pill error', text: 'dijeda' }) : null,
+          accErr ? el('span', { class: 'pill error', text: 'akun bermasalah' }) : null,
+        ]),
+        targets.length
+          ? el('div', { class: 'facts' }, [
+              el('span', {}, [el('b', { text: String(n('waiting_approval')) }), ' menunggu']),
+              el('span', {}, [el('b', { text: String(n('scheduled')) }), ' terjadwal']),
+              el('span', {}, [el('b', { text: String(todayPub) }), ' tayang hari ini']),
+              n('failed') ? el('span', { class: 'bad' }, [el('b', { text: String(n('failed')) }), ' gagal']) : null,
+            ])
+          : el('div', { class: 'item-sub', text: 'Sosmed belum diatur untuk divisi ini.' }),
+        targets.length ? el('div', { class: 'item-sub one', title: chanLabel(d), text: `Kanal: ${chanLabel(d)}` }) : null,
+      ]);
+    });
+    box.replaceChildren(
+      el('div', { class: `pausebox ${pausedAll() ? 'on' : ''}` }, [
+        el('div', {}, [el('b', { text: pausedAll() ? 'Semua upload sosmed sedang dijeda' : 'Upload sosmed berjalan normal' }), el('div', { class: 'muted small', text: pausedAll() ? 'Tidak ada upload baru yang dimulai. Upload yang sudah berjalan dibiarkan selesai.' : 'Jeda darurat menghentikan upload baru di semua divisi dalam ±30 detik.' })]),
+        el('button', {
+          class: `btn small ${pausedAll() ? 'primary' : 'danger'}`,
+          text: pausedAll() ? 'Lanjutkan semua' : 'Jeda semua',
+          onclick: async () => {
+            if (!pausedAll() && !confirm('Jeda semua upload sosmed di semua divisi?')) return;
+            try {
+              S.settings = await api('/api/settings/social-pause', { method: 'POST', body: { paused: !pausedAll() } });
+              office.setSettings(S.settings);
+              renderSocialSummary();
+              renderSocialDot();
+            } catch (err) {
+              alert(err.message);
+            }
+          },
+        }),
+      ]),
+      ...(rows.length ? rows : [el('div', { class: 'empty', text: 'Belum ada divisi.' })]),
+    );
+  }
+
+  function renderSocial() {
+    renderSocialDot();
+    renderSocialSummary();
+    renderExternal();
+    renderShelf();
+    if (S.tab !== 'social') return;
+    const sel = $('socDivision');
+    if (!S.divisions.length) {
+      sel.replaceChildren(el('option', { value: '', text: '— buat divisi dulu —' }));
+      $('socHead').replaceChildren();
+      $('socBody').replaceChildren(el('div', { class: 'empty', text: 'Buat divisi dulu di tab CEO.' }));
+      return;
+    }
+    if (!divOf(S.sosmed.divisionId)) S.sosmed.divisionId = ($('cmdDivision').value && divOf($('cmdDivision').value) ? $('cmdDivision').value : S.divisions[0].id);
+    sel.replaceChildren(...S.divisions.map((d) => el('option', { value: d.id, text: d.name })));
+    sel.value = S.sosmed.divisionId;
+    const d = divOf(S.sosmed.divisionId);
+    const social = d.social || {};
+    document.querySelectorAll('#socNav button').forEach((b) => b.classList.toggle('active', b.dataset.v === S.sosmed.view && !S.sosmed.jobId));
+
+    // Kepala: Manajer Sosmed divisi ini
+    const js = socialJobs(d.id);
+    const waiting = js.filter((j) => j.publish.status === 'waiting_approval');
+    const uploading = js.find((j) => j.publish.status === 'uploading');
+    const status = pausedAll() ? 'Semua sosmed sedang dijeda dari Ruang CEO.' : social.paused ? 'Sosmed divisi ini sedang dijeda.' : uploading ? `Sedang mengunggah “${uploading.title || uploading.topic || 'video'}”.` : waiting.length ? `${waiting.length} video menunggu persetujuanmu.` : (social.targets || []).length ? 'Siap. Video yang lolos QC akan masuk meja ini.' : 'Belum ada platform tujuan. Atur di tab Akun & Pengaturan.';
+    const warn = connectionWarning(d);
+    $('socHead').replaceChildren(
+      el('div', { class: 'staff-avatar', style: 'background:#8b5cf633;border:2px solid #8b5cf6', text: '🎧' }),
+      el('div', { style: 'flex:1;min-width:0' }, [
+        el('h3', { text: `Manajer Sosmed · ${d.name}` }),
+        el('div', { class: 'muted small', text: `${status}${S.social && S.social.mock ? ' (mode simulasi: upload tiruan)' : ''}` }),
+        el('div', { class: 'small', text: `Kanal tujuan: ${chanLabel(d)}` }),
+        el('div', { class: 'row', style: 'margin-top:6px' }, [
+          waiting.length ? el('button', { class: 'btn small primary', text: `Setujui semua (${waiting.length})`, onclick: async () => {
+            if (!confirm(`Setujui ${waiting.length} video dan jadwalkan ke slot berikutnya?`)) return;
+            try {
+              const r = await api(`/api/divisions/${d.id}/social/approveall`, { method: 'POST', body: {} });
+              $('socMsg').textContent = `${r.approved} video dijadwalkan.`;
+            } catch (err) {
+              $('socMsg').textContent = `Gagal: ${err.message}`;
+            }
+          } }) : null,
+          el('button', { class: `btn small ${social.paused ? '' : 'ghost'}`, text: social.paused ? '▶ Lanjutkan sosmed divisi' : '⏸ Jeda sosmed divisi', onclick: () => saveSocial(d, { paused: !social.paused }, social.paused ? '▶ Sosmed divisi dilanjutkan.' : '⏸ Sosmed divisi dijeda.') }),
+          el('button', { class: 'btn small ghost', text: 'Rak video', title: 'Semua video divisi ini, hasil & analitiknya', onclick: () => openShelf(d.id) }),
+        ]),
+        warn,
+      ]),
+    );
+
+    if (S.sosmed.jobId && S.jobs.get(S.sosmed.jobId)) return renderSocialDetail(d, S.jobs.get(S.sosmed.jobId));
+    S.sosmed.jobId = null;
+    if (S.sosmed.view === 'settings') return renderSocialSettings(d);
+    return renderSocialQueue(d);
+  }
+
+  // Peringatan koneksi untuk divisi: aplikasi belum disetup (urusan Manager Hubungan Eksternal)
+  // atau akun divisi belum dihubungkan (urusan Manajer Sosmed). null jika semua beres.
+  function connectionIssue(d) {
+    const social = (d && d.social) || {};
+    const acc = social.accounts || {};
+    for (const p of social.targets || []) {
+      const info = pInfo(p);
+      if (info.available === false) continue;
+      if (!socialReady(p)) return { kind: 'setup', platform: p, text: `Koneksi ${info.name} kantor belum disiapkan. Minta Manager Hubungan Eksternal di Ruang CEO untuk setup dulu; setelah itu akun divisi ini bisa dihubungkan.` };
+      const a = acc[p] || {};
+      if (!a.connected) return { kind: 'connect', platform: p, text: `Akun ${info.name} divisi ini belum dihubungkan. Video yang disetujui akan menunggu sampai akun terhubung.` };
+      if (a.error) return { kind: 'connect', platform: p, text: `Akun ${info.name} perlu dihubungkan ulang: ${a.error}` };
+    }
+    return null;
+  }
+  function connectionWarning(d, compact = false) {
+    const w = connectionIssue(d);
+    if (!w) return null;
+    const btn = w.kind === 'setup'
+      ? el('button', { type: 'button', class: 'btn small', text: 'Temui Manager Hubungan Eksternal', onclick: () => openExternal() })
+      : el('a', { class: 'btn small primary', href: `/api/oauth/${w.platform}/start?division=${encodeURIComponent(d.id)}`, text: `Hubungkan ${pInfo(w.platform).name}` });
+    return el('div', { class: `alert ${w.kind === 'setup' ? 'warn' : 'bad'}`, style: compact ? '' : 'margin-top:8px' }, [el('div', { text: `${w.text}` }), el('div', { class: 'row', style: 'margin-top:6px' }, [btn])]);
+  }
+  $('socDivision').onchange = () => {
+    S.sosmed.divisionId = $('socDivision').value;
+    S.sosmed.jobId = null;
+    S.sosmed.formFor = null;
+    $('socMsg').textContent = '';
+    office.focusDivision(S.sosmed.divisionId);
+    renderSocial();
+  };
+  document.querySelectorAll('#socNav button').forEach(
+    (b) =>
+      (b.onclick = () => {
+        S.sosmed.view = b.dataset.v;
+        S.sosmed.jobId = null;
+        S.sosmed.formFor = null;
+        $('socMsg').textContent = '';
+        renderSocial();
+      }),
+  );
+
+  function thumbEl(j, cls = 'thumb') {
+    const f = (j.files || []).find((x) => x.name === 'thumbnail.jpg');
+    return f ? el('img', { class: cls, src: `/api/jobs/${j.id}/files/thumbnail.jpg?v=${Math.round(f.mtime)}`, alt: '', loading: 'lazy' }) : el('div', { class: `${cls} empty-thumb`, text: 'Tanpa gambar' });
+  }
+
+  function renderSocialQueue(d) {
+    const box = $('socBody');
+    const js = socialJobs(d.id);
+    const waiting = js.filter((j) => j.publish.status === 'waiting_approval').sort((a, b) => a.publish.createdAt - b.publish.createdAt);
+    const failed = js.filter((j) => ['failed', 'partial'].includes(j.publish.status) && Object.values(j.publish.targets).some((t) => t.status === 'failed'));
+    const sched = js.filter((j) => ['scheduled', 'uploading'].includes(j.publish.status)).sort((a, b) => a.publish.scheduledAt - b.publish.scheduledAt);
+    const row = (j, actions) =>
+      el('div', { class: 'qrow' }, [
+        thumbEl(j, 'qthumb'),
+        el('div', { class: 'qinfo', onclick: () => ((S.sosmed.jobId = j.id), renderSocial()) }, [
+          el('div', { class: 'item-title', text: (j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul' }),
+          el('div', { class: 'muted small', text: j.publish.status === 'waiting_approval' ? (j.publish.autoApproveAt ? `Terbit otomatis ${fmtAt(j.publish.autoApproveAt, d)} jika tidak ditolak` : `Lolos QC ${fmtTime(j.publish.createdAt)}`) : j.publish.error || Object.values(j.publish.targets).map((t) => t.error).filter(Boolean)[0] || (j.publish.scheduledAt ? fmtAt(j.publish.scheduledAt, d) : '') }),
+        ]),
+        el('div', { class: 'qact' }, actions),
+      ]);
+    // Kalender 7 hari ke depan (zona waktu divisi)
+    const days = [];
+    const dayKeyOf = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: tzOf(d) });
+    for (let i = 0; i < 7; i++) {
+      const t = Date.now() + i * 86400000;
+      days.push({ key: dayKeyOf(t), label: i === 0 ? 'Hari ini' : i === 1 ? 'Besok' : new Date(t).toLocaleDateString('id-ID', { timeZone: tzOf(d), weekday: 'long', day: '2-digit', month: 'short' }), t });
+    }
+    const schedule = (d.social && d.social.schedule) || {};
+    const cal = days.map((day) => {
+      const items = sched.filter((j) => dayKeyOf(j.publish.scheduledAt) === day.key);
+      const dow = new Date(new Date(day.t).toLocaleString('en-US', { timeZone: tzOf(d) })).getDay();
+      const active = (schedule.days || []).includes(dow);
+      return el('div', { class: `calday ${active ? '' : 'off'}` }, [
+        el('div', { class: 'calhead' }, [el('b', { text: day.label }), el('span', { class: 'muted small', text: active ? `slot ${(schedule.slots || []).join(', ')} · maks ${schedule.maxPerDay}/hari` : 'libur' })]),
+        ...(items.length
+          ? items.map((j) =>
+              el('div', { class: 'calitem', onclick: () => ((S.sosmed.jobId = j.id), renderSocial()) }, [
+                el('span', { class: 'caltime', text: new Date(j.publish.scheduledAt).toLocaleTimeString('id-ID', { timeZone: tzOf(d), hour: '2-digit', minute: '2-digit' }) }),
+                el('span', { class: 'item-title', text: j.title || j.topic || 'Tanpa judul' }),
+                el('span', { class: `pill ${PUB_PILL[j.publish.status]}`, text: j.publish.status === 'uploading' ? 'mengunggah' : Object.keys(j.publish.targets).map((p) => pInfo(p).name).join(', ') }),
+              ]),
+            )
+          : [el('div', { class: 'muted small', text: '—' })]),
+      ]);
+    });
+    const later = sched.filter((j) => !days.some((day) => day.key === dayKeyOf(j.publish.scheduledAt)));
+    box.replaceChildren(...[
+      el('h4', { text: `Menunggu persetujuan (${waiting.length})` }),
+      waiting.length
+        ? el('div', { class: 'list' }, waiting.map((j) => row(j, [
+            el('button', { class: 'btn small primary', text: 'Setujui', title: 'Jadwalkan di slot berikutnya', onclick: () => pubAction(j, 'approve', {}, 'Disetujui dan dijadwalkan.') }),
+            el('button', { class: 'btn small danger', text: 'Tolak', onclick: () => {
+              const reason = prompt('Alasan menolak (opsional):', '');
+              if (reason !== null) pubAction(j, 'reject', { reason }, 'Ditolak, tidak diunggah.');
+            } }),
+          ])))
+        : el('div', { class: 'muted small', text: (d.social && d.social.mode) === 'auto' ? 'Mode otomatis: video langsung dijadwalkan tanpa persetujuan.' : 'Tidak ada yang menunggu.' }),
+      failed.length ? el('h4', { text: `Gagal (${failed.length})` }) : null,
+      failed.length ? el('div', { class: 'list' }, failed.map((j) => row(j, [el('button', { class: 'btn small primary', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.') })]))) : null,
+      el('h4', { text: 'Kalender 7 hari ke depan' }),
+      el('div', { class: 'cal' }, cal),
+      later.length ? el('div', { class: 'muted small', text: `+ ${later.length} video terjadwal lebih dari 7 hari lagi.` }) : null,
+    ].filter(Boolean));
+  }
+
+  function renderSocialDetail(d, j) {
+    const box = $('socBody');
+    const pub = j.publish;
+    const mp4 = (j.files || []).find((f) => f.name === 'final.mp4' && f.size > 0);
+    let video = box.querySelector('video.socvideo');
+    const vkey = mp4 ? `${j.id}:${mp4.mtime}` : '';
+    if (!mp4) video = null;
+    else if (!video || video.dataset.key !== vkey) {
+      video = el('video', { class: 'socvideo', controls: '', preload: 'metadata', playsinline: '' });
+      video.dataset.key = vkey;
+      video.src = `/api/jobs/${j.id}/files/final.mp4?v=${Math.round(mp4.mtime)}`;
+    }
+    const st = pub.status;
+    const actions = el('div', { class: 'actionbar' }, [
+      st === 'waiting_approval' ? el('button', { class: 'btn small primary', text: 'Setujui (slot berikutnya)', onclick: () => pubAction(j, 'approve', {}, 'Disetujui dan dijadwalkan.') }) : null,
+      ['waiting_approval', 'scheduled', 'failed', 'partial', 'rejected', 'cancelled'].includes(st) && Object.keys(pub.meta || {}).length ? el('button', { class: 'btn small', text: 'Terbitkan sekarang', onclick: () => confirm('Unggah video ini sekarang?') && pubAction(j, 'now', {}, 'Masuk antrean upload sekarang.') }) : null,
+      ['failed', 'partial'].includes(st) || Object.values(pub.targets).some((t) => ['failed', 'waiting_account'].includes(t.status)) ? el('button', { class: 'btn small', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.') }) : null,
+      ['waiting_approval', 'scheduled', 'failed'].includes(st) ? el('button', { class: 'btn small quiet danger push', text: 'Tolak', onclick: () => {
+        const reason = prompt('Alasan menolak (opsional):', '');
+        if (reason !== null) pubAction(j, 'reject', { reason }, 'Ditolak.');
+      } }) : null,
+      ['waiting_approval', 'scheduled', 'failed'].includes(st) ? el('button', { class: 'btn small quiet', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.') }) : null,
+    ]);
+    // Jadwal ulang
+    const when = el('input', { type: 'datetime-local', value: toLocalInput(pub.scheduledAt && pub.scheduledAt > Date.now() ? pub.scheduledAt : Date.now() + 3600e3) });
+    const reschedule = ['waiting_approval', 'scheduled'].includes(st)
+      ? el('div', { class: 'row' }, [
+          when,
+          el('button', { class: 'btn small', style: 'flex:0 0 auto', text: st === 'scheduled' ? 'Jadwal ulang' : 'Setujui di jam ini', onclick: () => {
+            const t = new Date(when.value).getTime();
+            if (!t) return ($('socMsg').textContent = 'Isi tanggal dan jam dulu.');
+            pubAction(j, st === 'scheduled' ? 'reschedule' : 'approve', { scheduledAt: t }, 'Jadwal disimpan.');
+          } }),
+        ])
+      : null;
+    const targets = Object.entries(pub.targets).map(([p, t]) => {
+      const s = pub.stats[p] || {};
+      return el('div', { class: 'ptarget' }, [
+        el('div', { class: 'item-head' }, [
+          el('b', { text: `${pInfo(p).name}` }),
+          el('span', { class: `pill ${t.status === 'done' ? 'done' : ['failed', 'error', 'waiting_account'].includes(t.status) ? 'error' : t.status === 'uploading' ? 'running' : 'queued'}`, text: TARGET_LABEL[t.status] || t.status }),
+          t.url ? el('a', { class: 'btn small ghost', href: t.url, target: '_blank', rel: 'noopener noreferrer', text: 'Buka postingan' }) : null,
+        ]),
+        t.status === 'uploading' ? el('div', { class: 'bar' }, [el('div', { class: 'fill', style: `width:${Math.round((t.progress || 0) * 100)}%` })]) : null,
+        t.error ? el('div', { class: 'small error', text: t.error }) : null,
+        t.status === 'error' && t.nextTryAt ? el('div', { class: 'muted small', text: `Percobaan ${t.attempts} gagal; dicoba lagi ${fmtTime(t.nextTryAt)}.` }) : null,
+        t.status === 'done' ? el('div', { class: 'facts' }, [el('span', {}, [el('b', { text: fmtViews(s.views) }), ' views']), el('span', {}, [el('b', { text: fmtViews(s.likes) }), ' suka']), el('span', {}, [el('b', { text: fmtViews(s.comments) }), ' komentar']), el('span', { text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' })]) : null,
+        t.status === 'done' ? sparkline(s.history) : null,
+      ]);
+    });
+    // Edit caption (sebelum upload dimulai)
+    const editable = !['uploading', 'published'].includes(st);
+    const metaForms = Object.keys(pub.targets).map((p) => {
+      const m = pub.meta[p] || {};
+      if (p === 'youtube') {
+        const title = el('input', { maxlength: '100', value: m.title || '' });
+        const desc = el('textarea', { rows: '5', maxlength: '4900' });
+        desc.value = m.description || '';
+        const tags = el('input', { value: (m.tags || []).join(', ') });
+        const form = el('form', { class: 'form' }, [
+          el('label', {}, ['Judul YouTube ', el('span', { class: 'muted', text: '(maks. 100)' }), title]),
+          el('label', {}, ['Deskripsi', desc]),
+          el('label', {}, ['Tag ', el('span', { class: 'muted', text: '(pisahkan dengan koma)' }), tags]),
+          editable ? el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'submit', text: 'Simpan caption' })]) : null,
+        ]);
+        form.onsubmit = (e) => (e.preventDefault(), pubAction(j, 'meta', { platform: p, title: title.value, description: desc.value, tags: tags.value }, 'Caption disimpan.'));
+        if (!editable) form.querySelectorAll('input,textarea').forEach((x) => (x.disabled = true));
+        return el('details', { class: 'metabox', open: st === 'failed' && pub.error ? '' : undefined }, [el('summary', { text: `Caption ${pInfo(p).name}${pub.metaSource ? ` · dari ${pub.metaSource}` : ''}` }), form]);
+      }
+      const cap = el('textarea', { rows: '5', maxlength: '2200' });
+      cap.value = m.caption || '';
+      const form = el('form', { class: 'form' }, [cap, editable ? el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'submit', text: 'Simpan caption' })]) : null]);
+      form.onsubmit = (e) => (e.preventDefault(), pubAction(j, 'meta', { platform: p, caption: cap.value }, 'Caption disimpan.'));
+      return el('details', { class: 'metabox' }, [el('summary', { text: `Caption ${pInfo(p).name}` }), form]);
+    });
+    // Pertahankan isian caption yang sedang diketik.
+    const typing = box.querySelector('.metabox form') && box.contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && box.dataset.jobId === j.id;
+    if (typing) {
+      const old = box.querySelector('.ptargets');
+      if (old) old.replaceChildren(...targets);
+      return;
+    }
+    box.dataset.jobId = j.id;
+    box.replaceChildren(
+      el('div', { class: 'detail' }, [
+        el('div', { class: 'row' }, [el('button', { class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Kembali ke daftar', onclick: () => ((S.sosmed.jobId = null), renderSocial()) }), el('button', { class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Lihat di Rak video', onclick: () => openShelf(d.id, j.id) })]),
+        el('div', { class: 'item-head' }, [el('h3', { class: 'item-title', text: (pub.meta.youtube && pub.meta.youtube.title) || j.title || j.topic || 'Tanpa judul' }), el('span', { class: `pill ${PUB_PILL[st] || ''}`, text: PUB_LABEL[st] || st })]),
+        kv([['Jadwal', pub.scheduledAt ? `${fmtAt(pub.scheduledAt, d)} (${tzOf(d)})` : ''], ['Tayang', pub.publishedAt ? fmtAt(pub.publishedAt, d) : ''], ['Keputusan', pub.decidedBy ? ({ manual: 'CEO', semi: 'Otomatis (semi)', auto: 'Otomatis' }[pub.decidedBy] || pub.decidedBy) : ''], ['Alasan ditolak', pub.rejectReason || '']]),
+        pub.error ? el('div', { class: 'activity', style: 'border-color:rgba(239,68,68,.6);color:#fecaca', text: pub.error }) : null,
+        actions,
+        reschedule,
+        video,
+        el('div', { class: 'ptargets' }, targets),
+        ...metaForms,
+      ]),
+    );
+  }
+
+  function saveSocial(d, body, okMsg) {
+    return api(`/api/divisions/${d.id}/social`, { method: 'POST', body })
+      .then((div) => {
+        const i = S.divisions.findIndex((x) => x.id === div.id);
+        if (i >= 0) S.divisions[i] = div;
+        $('socMsg').textContent = okMsg || 'Disimpan.';
+        S.sosmed.formFor = null;
+        renderSocial();
+        office.setData(S.divisions, jobsSorted(), false, S.rules);
+      })
+      .catch((err) => ($('socMsg').textContent = `Gagal: ${err.message}`));
+  }
+
+  // ---------- dialog kecil (di atas modal) ----------
+  function openDialog(title, body) {
+    $('dialogTitle').textContent = title;
+    $('dialogBody').replaceChildren(body);
+    $('dialog').classList.remove('hidden');
+    const f = $('dialogBody').querySelector('input:not([readonly])');
+    if (f) setTimeout(() => f.focus(), 50);
+  }
+  function closeDialog() {
+    $('dialog').classList.add('hidden');
+    $('dialogBody').replaceChildren();
+  }
+  $('dialogClose').onclick = closeDialog;
+  $('dialog').addEventListener('mousedown', (e) => {
+    if (e.target === $('dialog')) closeDialog();
+  });
+
+  // Status setup aplikasi (dipakai bersama SEMUA divisi). Rahasia tidak pernah dikirim ke browser.
+  function socialSetup() {
+    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {} };
+  }
+  function socialReady(platform) {
+    if (!S.social) return false;
+    if (S.social.mock) return true;
+    const st = socialSetup();
+    return !!(S.social.secrets && st.publicUrl.value && st[platform] && st[platform].configured);
+  }
+
+  // ---------- panduan setup per platform (data di guides.js) ----------
+  const redirectFor = (platform, base) => `${String(base || (S.social && S.social.publicUrl) || location.origin).trim().replace(/\/+$/, '')}/api/oauth/${platform}/callback`;
+  function copyRow(getText, codeNode) {
+    const code = codeNode || el('code', { style: 'flex:1', text: getText() });
+    const btn = el('button', { type: 'button', class: 'btn small', style: 'flex:0 0 auto', text: 'Salin', onclick: () => {
+      if (navigator.clipboard) navigator.clipboard.writeText(getText()).then(() => (btn.textContent = 'Tersalin'), () => {});
+    } });
+    return el('div', { class: 'row', style: 'margin-top:4px;align-items:center' }, [code, btn]);
+  }
+  // Daftar langkah. copyNode: baris redirect URI untuk langkah bertanda copy (boleh dinamis).
+  function guideSteps(id, copyNode) {
+    const g = (window.SOCIAL_GUIDES || {})[id];
+    if (!g) return null;
+    return el('ol', { class: 'guide-steps' }, g.steps.map((st) => el('li', {}, [
+      el('b', { text: st.t }),
+      el('div', { class: 'small', text: st.d }),
+      st.copy ? copyNode || copyRow(() => redirectFor(id)) : null,
+      st.link ? el('a', { href: st.link, target: '_blank', rel: 'noopener', class: 'small', text: `${st.lt || 'Buka'}` }) : null,
+    ])));
+  }
+  function guideBody(id) {
+    const g = (window.SOCIAL_GUIDES || {})[id];
+    const lvl = { Mudah: 'done', Sedang: 'queued', Sulit: 'error' }[g.level] || '';
+    return el('div', { class: 'guide' }, [
+      el('div', { class: 'row wrap', style: 'gap:6px' }, [el('span', { class: `pill ${lvl}`, style: 'flex:0 0 auto', text: `Tingkat: ${g.level}` }), el('span', { class: 'pill', style: 'flex:0 0 auto', text: `⏱ ${g.time}` })]),
+      el('h4', { text: 'Yang perlu disiapkan' }),
+      el('ul', { class: 'small' }, g.need.map((n) => el('li', { text: n }))),
+      el('h4', { text: 'Langkah-langkah' }),
+      guideSteps(id),
+      el('h4', { text: 'Batasan yang perlu diketahui' }),
+      el('ul', { class: 'small' }, g.limits.map((n) => el('li', { text: n }))),
+      el('div', { class: 'muted small' }, [el('span', { text: 'Sumber: ' }), ...g.sources.flatMap(([t, u], i) => [i ? el('span', { text: ' · ' }) : null, el('a', { href: u, target: '_blank', rel: 'noopener', text: t })])]),
+    ]);
+  }
+  function openGuide(id) {
+    const g = (window.SOCIAL_GUIDES || {})[id];
+    if (!g) return;
+    const body = guideBody(id);
+    if (id === 'youtube' && S.social && !S.social.mock) body.append(el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary', text: 'Lanjut: isi Client ID', onclick: openYoutubeSetup })]));
+    openDialog(`Panduan setup ${g.name}`, body);
+  }
+
+  // Modal setup YouTube: alamat kantor + Client ID/secret Google. Cukup sekali untuk semua kanal.
+  function openYoutubeSetup() {
+    const st = socialSetup();
+    const urlEnv = st.publicUrl.source === 'env';
+    const ytEnv = st.youtube.source === 'env';
+    const hasYt = st.youtube.configured;
+    const urlIn = el('input', { type: 'url', value: st.publicUrl.value || location.origin, placeholder: 'https://kantor.domainmu.com', readonly: urlEnv ? 'readonly' : null, autocomplete: 'off', spellcheck: 'false' });
+    const idIn = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: hasYt ? '•••••• tersimpan — isi untuk mengganti' : '1234-abcd.apps.googleusercontent.com', disabled: ytEnv ? 'disabled' : null });
+    const secIn = el('input', { type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: hasYt ? '•••••• tersimpan — isi untuk mengganti' : 'GOCSPX-…', disabled: ytEnv ? 'disabled' : null });
+    const msg = el('p', { class: 'muted small' });
+    const redirectCode = el('code', { style: 'flex:1' });
+    const redirectOf = () => `${(urlIn.value || '').trim().replace(/\/+$/, '') || location.origin}/api/oauth/youtube/callback`;
+    const syncRedirect = () => (redirectCode.textContent = redirectOf());
+    urlIn.addEventListener('input', syncRedirect);
+    syncRedirect();
+    const save = el('button', { type: 'submit', class: 'btn primary', text: 'Simpan' });
+    const form = el('form', { class: 'form setup-form', onsubmit: async (e) => {
+      e.preventDefault();
+      msg.className = 'muted small';
+      const id = idIn.value.trim();
+      const sec = secIn.value.trim();
+      if (!ytEnv && (id || sec) && !(id && sec)) {
+        msg.className = 'error';
+        msg.textContent = 'Isi Client ID dan Client secret sekaligus.';
+        return;
+      }
+      if (!ytEnv && !hasYt && !id) {
+        msg.className = 'error';
+        msg.textContent = 'Client ID dan Client secret wajib diisi.';
+        return;
+      }
+      save.disabled = true;
+      msg.textContent = 'Menyimpan…';
+      try {
+        let r = null;
+        if (!urlEnv && urlIn.value.trim() !== (st.publicUrl.value || '')) r = await api('/api/social/setup/public-url', { method: 'PUT', body: { url: urlIn.value } });
+        if (!ytEnv && id) r = await api('/api/social/setup/youtube', { method: 'PUT', body: { clientId: id, clientSecret: sec } });
+        idIn.value = '';
+        secIn.value = '';
+        if (r) S.social = r;
+        closeDialog();
+        renderSocial();
+        $('extMsg').textContent = 'Setup YouTube tersimpan. Sekarang Manajer Sosmed tiap divisi tinggal klik Hubungkan dan memilih kanalnya.';
+      } catch (err) {
+        msg.className = 'error';
+        msg.textContent = err.message;
+      } finally {
+        save.disabled = false;
+      }
+    } }, [
+      el('div', { class: 'muted small', text: 'Cukup sekali untuk semua divisi. Setelah tersimpan, Manajer Sosmed tiap divisi tinggal klik Hubungkan dan memilih kanalnya sendiri.' }),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '1. Alamat kantor ini' }),
+        el('label', {}, [el('span', { class: 'muted small', text: urlEnv ? 'Diatur dari .env (PUBLIC_URL).' : 'Alamat yang kamu pakai untuk membuka kantor. https wajib, kecuali localhost.' }), urlIn]),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '2. Buat OAuth client di Google (sekali, ±10 menit)' }),
+        el('div', { class: 'small', text: 'Redirect URI yang harus didaftarkan di Google:' }),
+        copyRow(redirectOf, redirectCode),
+        el('details', { class: 'guide-toggle', open: hasYt ? null : 'open' }, [el('summary', { text: 'Panduan langkah demi langkah' }), guideSteps('youtube', el('div', { class: 'muted small', text: 'Pakai redirect URI di atas.' }))]),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '3. Tempel Client ID & secret' }),
+        ytEnv ? el('div', { class: 'muted small', text: 'Diatur dari .env (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).' }) : null,
+        el('label', {}, [el('span', { text: 'Client ID' }), idIn]),
+        el('label', {}, [el('span', { text: 'Client secret' }), secIn]),
+        el('div', { class: 'muted small', text: 'Disimpan terenkripsi di server dan tidak pernah ditampilkan lagi. Mengganti client membuat kanal yang sudah terhubung perlu dihubungkan ulang.' }),
+      ]),
+      msg,
+      el('div', { class: 'row end' }, [
+        hasYt && st.youtube.source === 'app' ? el('button', { type: 'button', class: 'btn danger', text: 'Hapus client', onclick: async () => {
+          if (!confirm('Hapus Client ID & secret Google dari kantor? Upload YouTube berhenti sampai diisi lagi.')) return;
+          try {
+            S.social = await api('/api/social/setup/youtube', { method: 'DELETE' });
+            closeDialog();
+            renderSocial();
+          } catch (err) {
+            msg.className = 'error';
+            msg.textContent = err.message;
+          }
+        } }) : null,
+        save,
+      ]),
+    ]);
+    openDialog('Setup YouTube', form);
+  }
+
+  function renderSocialSettings(d) {
+    const box = $('socBody');
+    const social = d.social || {};
+    const accounts = social.accounts || {};
+    // Kartu akun selalu diperbarui; formulir hanya dibangun ulang saat divisi berganti atau setelah disimpan.
+    const accCards = platformsInfo().map((p) => {
+      const a = accounts[p.id] || {};
+      const exp = a.tokenExpiresAt;
+      const quota = a.quota && a.quota.day ? a.quota.uploads : 0;
+      const lines = [];
+      let state = ['Belum terhubung', ''];
+      if (!p.available) state = ['Segera hadir', 'muted'];
+      else if (a.connected) state = [`Terhubung: ${a.name || a.accountId}`, 'ok'];
+      else if (!socialReady(p.id)) state = ['Koneksi kantor belum disiapkan', 'muted'];
+      const note = !p.available
+        ? `Fase ${p.phase}. Persiapan aplikasinya diurus Manager Hubungan Eksternal di Ruang CEO.`
+        : a.connected
+          ? `Sejak ${fmtTime(a.connectedAt)} · upload hari ini: ${quota}${p.id === 'youtube' ? ' (zona waktu Pasifik; batas mengikuti kuota proyek Google Cloud)' : ''}${exp ? ` · token akses s.d. ${fmtTime(exp)} (diperbarui otomatis)` : ''}`
+          : !socialReady(p.id)
+            ? `Aplikasi ${p.name} kantor belum disetup. Manager Hubungan Eksternal di Ruang CEO perlu menyiapkannya sekali (berlaku untuk semua divisi), baru akun divisi ini bisa dihubungkan.`
+            : p.id === 'youtube'
+              ? 'Klik Hubungkan lalu login ke akun Google pemilik kanal. Jika satu akun punya beberapa kanal, Google akan menanyakan kanal mana yang dipakai.'
+              : '';
+      lines.push(el('div', { class: 'acc-status' }, [el('span', { class: state[1] === 'ok' ? '' : 'muted', text: state[0] })]));
+      if (a.error) lines.push(el('div', { class: 'small error', text: a.error }));
+      if (note && p.available && !socialReady(p.id)) lines.push(el('div', { class: 'small', style: 'color:#fcd34d', text: `${note}` }));
+      else if (note) lines.push(el('details', { class: 'more' }, [el('summary', { text: 'Keterangan' }), el('div', { class: 'muted small', text: note })]));
+      const connectHref = `/api/oauth/${p.id}/start?division=${encodeURIComponent(d.id)}`;
+      const btns = [];
+      if (p.available) {
+        const ready = socialReady(p.id);
+        if (ready && (!a.connected || a.error)) btns.push(el('a', { class: 'btn small primary', href: connectHref, text: a.connected ? 'Hubungkan ulang' : 'Hubungkan' }));
+        if (!ready) btns.push(el('button', { type: 'button', class: 'btn small', title: 'Setup koneksi aplikasi ada di Ruang CEO', text: 'Minta setup ke Hub. Eksternal', onclick: () => openExternal() }));
+      }
+      if (p.available && a.connected) btns.push(el('button', { class: 'btn small quiet danger push', text: 'Putuskan', onclick: async () => {
+        if (!confirm(`Putuskan akun ${p.name} dari divisi ${d.name}? Akses aplikasi di akun itu juga dicabut.`)) return;
+        try {
+          await api(`/api/divisions/${d.id}/social/${p.id}`, { method: 'DELETE' });
+          $('socMsg').textContent = `Akun ${p.name} diputuskan.`;
+        } catch (err) {
+          $('socMsg').textContent = `Gagal: ${err.message}`;
+        }
+      } }));
+      return el('div', { class: `acc ${a.connected ? 'on' : ''} ${a.error ? 'bad' : ''} ${p.available ? '' : 'soon'}` }, [el('div', { class: 'item-head' }, [el('b', { text: p.name })]), ...lines, btns.length ? el('div', { class: 'acc-btns' }, btns) : null]);
+    });
+    const accWrap = el('div', { class: 'accs' }, accCards);
+    const existing = box.querySelector('.accs');
+    if (S.sosmed.formFor === d.id && existing && box.querySelector('form.socform')) {
+      existing.replaceWith(accWrap);
+      return;
+    }
+    S.sosmed.formFor = d.id;
+
+    const sch = social.schedule || {};
+    const targets = social.targets || [];
+    const tgtBoxes = platformsInfo().map((p) => el('label', { class: 'check' }, [el('input', { type: 'checkbox', name: 'target', value: p.id, checked: targets.includes(p.id) ? '' : undefined, disabled: p.available ? undefined : '' }), ` ${p.name}${p.available ? '' : ' (segera)'}`]));
+    const dayBoxes = [1, 2, 3, 4, 5, 6, 0].map((n) => el('label', { class: 'check' }, [el('input', { type: 'checkbox', name: 'day', value: String(n), checked: (sch.days || []).includes(n) ? '' : undefined }), ` ${DAY_NAMES[n]}`]));
+    const modeSel = el('select', { name: 'mode' }, [['manual', 'Manual: setiap video harus disetujui'], ['semi', 'Semi: terbit otomatis jika tidak ditolak'], ['auto', 'Otomatis: langsung dijadwalkan']].map(([v, t]) => el('option', { value: v, text: t, selected: social.mode === v ? '' : undefined })));
+    const semiH = el('input', { type: 'number', name: 'semi', min: '0.5', max: '168', step: '0.5', value: String(social.semiDelayHours || 6) });
+    const visSel = el('select', { name: 'vis' }, [['public', 'Publik'], ['unlisted', 'Tidak publik (unlisted)'], ['private', 'Privat']].map(([v, t]) => el('option', { value: v, text: t, selected: ((social.visibility || {}).youtube || 'public') === v ? '' : undefined })));
+    const kids = el('input', { type: 'checkbox', name: 'kids', checked: social.madeForKids ? '' : undefined });
+    const ai = el('input', { type: 'checkbox', name: 'ai', checked: social.aiLabel !== false ? '' : undefined });
+    const suffix = el('textarea', { name: 'suffix', rows: '2', maxlength: '1000', placeholder: 'Misal: Ikuti kanal ini untuk fakta seru setiap hari!' });
+    suffix.value = (social.template || {}).captionSuffix || '';
+    const tags = el('input', { name: 'tags', value: ((social.template || {}).hashtags || []).join(' '), placeholder: '#shorts #sains' });
+    const form = el('form', { class: 'form socform' }, [
+      el('h4', { text: 'Platform tujuan' }),
+      el('div', { class: 'checks' }, tgtBoxes),
+      el('h4', { text: 'Jadwal tayang' }),
+      el('div', { class: 'row' }, [
+        el('label', {}, ['Jam tayang ', el('span', { class: 'muted', text: '(pisahkan koma)' }), el('input', { name: 'slots', value: (sch.slots || []).join(', '), placeholder: '12:00, 19:00' })]),
+        el('label', {}, ['Maks/hari', el('input', { type: 'number', name: 'max', min: '1', max: '20', value: String(sch.maxPerDay || 2) })]),
+      ]),
+      el('div', { class: 'checks' }, dayBoxes),
+      el('label', {}, ['Zona waktu', el('input', { name: 'tz', value: sch.tz || 'Asia/Jakarta', list: 'tzList' }), el('datalist', { id: 'tzList' }, ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC', 'America/New_York', 'Europe/London'].map((z) => el('option', { value: z })))]),
+      el('h4', { text: 'Persetujuan' }),
+      modeSel,
+      el('label', {}, ['Mode semi: terbit otomatis setelah (jam)', semiH]),
+      el('h4', { text: 'Unggahan YouTube' }),
+      el('label', {}, ['Visibilitas', visSel]),
+      el('label', { class: 'check' }, [kids, ' Dibuat untuk anak-anak (made for kids)']),
+      el('div', { class: 'muted small', text: 'WAJIB dicentang untuk niche anak (misal dongeng anak). Salah mengisi bisa melanggar aturan YouTube/COPPA.' }),
+      el('label', { class: 'check' }, [ai, ' Tandai sebagai konten buatan AI / sintetis']),
+      el('h4', { text: 'Template caption' }),
+      el('label', {}, ['Teks penutup (ditambahkan ke setiap deskripsi/caption)', suffix]),
+      el('label', {}, ['Hashtag tetap', tags]),
+      el('div', { class: 'row end' }, [el('button', { class: 'btn primary small', type: 'submit', text: 'Simpan pengaturan' })]),
+    ]);
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const f = form.elements;
+      saveSocial(d, {
+        targets: [...form.querySelectorAll('input[name=target]:checked')].map((x) => x.value),
+        schedule: { tz: f.tz.value.trim(), slots: f.slots.value.split(/[,\s]+/).filter(Boolean), days: [...form.querySelectorAll('input[name=day]:checked')].map((x) => Number(x.value)), maxPerDay: Number(f.max.value) },
+        mode: f.mode.value,
+        semiDelayHours: Number(f.semi.value),
+        visibility: { youtube: f.vis.value },
+        madeForKids: f.kids.checked,
+        aiLabel: f.ai.checked,
+        template: { captionSuffix: f.suffix.value, hashtags: f.tags.value.split(/[\s,]+/).filter(Boolean) },
+      }, 'Pengaturan sosmed disimpan.');
+    };
+    box.replaceChildren(el('h4', { text: 'Akun' }), accWrap, form);
+  }
+
+  // Bangun ulang isi panel tanpa menutup <details data-k> yang sedang dibuka pengguna.
+  function rebuild(box, nodes) {
+    const open = new Map([...box.querySelectorAll('details[data-k]')].map((x) => [x.dataset.k, x.open]));
+    box.replaceChildren(...nodes.filter(Boolean));
+    box.querySelectorAll('details[data-k]').forEach((x) => {
+      if (open.has(x.dataset.k)) x.open = open.get(x.dataset.k);
+    });
+  }
+  // Fokus sedang di kolom isian panel ini → jangan bangun ulang (ketikan tidak hilang).
+  const typingIn = (box) => box.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+
+  // ---------- Manager Hubungan Eksternal (Ruang CEO) ----------
+  // Setup aplikasi tiap platform (sekali untuk semua divisi). Manajer Sosmed divisi hanya menghubungkan akun lewat OAuth.
+  function openExternal() {
+    if (S.selectedJob) closeJob();
+    $('extMsg').textContent = '';
+    switchTab('external');
+    office.focusCeo();
+  }
+  function renderExternalSummary() {
+    const box = $('externalSummary');
+    const mock = !!(S.social && S.social.mock);
+    const ready = socialReady('youtube');
+    const waitingDivs = S.divisions.filter((d) => { const w = connectionIssue(d); return w && w.kind === 'setup'; }).length;
+    const sig = JSON.stringify([mock, ready, waitingDivs]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(
+      el('div', { class: 'item', onclick: openExternal }, [
+        el('div', { class: 'item-head' }, [
+                    el('span', { class: 'item-title', text: 'Manager Hubungan Eksternal' }),
+          el('span', { class: `pill ${mock ? '' : ready ? 'done' : 'error'}`, text: mock ? 'mode simulasi' : ready ? 'YouTube siap' : 'YouTube belum disetup' }),
+        ]),
+        el('div', { class: 'item-sub', text: mock ? 'Koneksi tiruan: tidak perlu setup apa pun.' : ready ? 'Koneksi aplikasi siap. Tiap divisi tinggal menghubungkan akunnya lewat Manajer Sosmed.' : `Setup koneksi YouTube sekali di sini (alamat kantor + Client ID Google).${waitingDivs ? ` ${waitingDivs} divisi sedang menunggu.` : ''}` }),
+      ]),
+    );
+  }
+  function extCard(title, ok, statusText, lines, btns) {
+    return el('div', { class: `acc ${ok === true ? 'on' : ok === false ? 'bad' : 'soon'}` }, [
+      el('div', { class: 'item-head' }, [el('b', { text: title })]),
+      el('div', { class: 'acc-status' }, [el('span', { class: ok === true ? '' : 'muted', text: statusText })]),
+      ...lines.filter(Boolean).map((t) => (typeof t === 'string' ? el('div', { class: 'muted small', text: t }) : t)),
+      btns && btns.filter(Boolean).length ? el('div', { class: 'acc-btns' }, btns.filter(Boolean)) : null,
+    ]);
+  }
+  function renderExternal() {
+    renderExternalSummary();
+    if (S.tab !== 'external') return;
+    const box = $('extBody');
+    const soc = S.social;
+    if (!soc) return box.replaceChildren(el('div', { class: 'empty', text: 'Memuat…' }));
+    const sig = JSON.stringify([soc, S.divisions.map((d) => [d.id, d.name, d.color, d.social && d.social.accounts, d.social && d.social.targets])]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const st = socialSetup();
+    const mock = !!soc.mock;
+    const ytReady = socialReady('youtube');
+    const src = (s) => (s === 'env' ? 'diatur dari .env' : s === 'app' ? 'diisi dari kantor' : '');
+
+    const flow = el('ol', { class: 'guide-steps' }, [
+      el('li', {}, [el('b', { text: `Manager Hubungan Eksternal (di sini)${ytReady ? ' ' : ''}` }), el('div', { class: 'small', text: 'Menyiapkan aplikasi tiap platform sekali saja: alamat kantor + Client ID & secret. Berlaku untuk semua divisi.' })]),
+      el('li', {}, [el('b', { text: 'Manajer Sosmed tiap divisi' }), el('div', { class: 'small', text: 'Klik Hubungkan lalu login ke akun/kanal milik divisi itu. Tidak perlu mengisi Client ID lagi.' })]),
+      el('li', {}, [el('b', { text: 'Berjalan otomatis' }), el('div', { class: 'small', text: 'Video yang lolos QC diunggah sesuai jadwal; hasil dan statistiknya terlihat di Rak video.' })]),
+    ]);
+
+    const base = el('div', { class: 'accs' }, [
+      mock ? null : extCard('Alamat kantor', !!st.publicUrl.value, st.publicUrl.value || 'Belum diisi', [
+        st.publicUrl.value ? `${src(st.publicUrl.source)} · dipakai untuk alamat kembali (redirect) setelah login platform.` : 'Diisi di langkah 1 Setup YouTube.',
+      ]),
+    ]);
+
+    const platformCards = platformsInfo().map((p) => {
+      const guide = window.SOCIAL_GUIDES && window.SOCIAL_GUIDES[p.id];
+      const guideBtn = guide && !mock ? el('button', { type: 'button', class: 'btn small ghost', text: 'Panduan', onclick: () => openGuide(p.id) }) : null;
+      if (!p.available) return extCard(`${p.name}`, null, `Segera hadir (fase ${p.phase})`, ['Akun bisnis dan app developer-nya sudah bisa disiapkan dari sekarang. Lihat panduan.'], [guideBtn]);
+      if (mock) return extCard(`${p.name}`, true, 'Siap (simulasi)', ['Mode simulasi memakai koneksi tiruan.'], []);
+      const ready = socialReady(p.id);
+      const cfg = st[p.id] || {};
+      if (p.id !== 'youtube') return extCard(`${p.name}`, ready, ready ? 'Siap' : 'Belum disetup', [], [guideBtn]);
+      return extCard(`${p.name}`, ready, ready ? 'Siap dipakai semua divisi' : cfg.configured ? 'Client tersimpan, tapi fondasi belum lengkap' : 'Belum disetup', [
+        cfg.configured ? `Client Google ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client ID & Client secret dari Google Cloud (±10 menit, sekali saja).',
+      ], [
+        el('button', { type: 'button', class: `btn small ${ready ? 'ghost' : 'primary'}`, text: ready ? 'Ubah setup' : 'Mulai setup YouTube', onclick: openYoutubeSetup }),
+        guideBtn,
+      ]);
+    });
+
+    const ytGuide = !mock && window.SOCIAL_GUIDES && window.SOCIAL_GUIDES.youtube
+      ? el('details', { class: 'fold', 'data-k': 'ytguide', open: ytReady ? null : '' }, [
+          el('summary', { text: 'Tata cara setup awal YouTube' }),
+          el('div', { class: 'fold-body' }, [
+            guideBody('youtube'),
+            el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary small', text: 'Isi alamat kantor & Client ID', onclick: openYoutubeSetup })]),
+          ]),
+        ])
+      : null;
+
+    const divRows = S.divisions.map((d) => {
+      const w = connectionIssue(d);
+      const targets = (d.social && d.social.targets) || [];
+      return el('div', { class: 'item', onclick: () => openSocial(d.id, { view: 'settings' }) }, [
+        el('div', { class: 'item-head' }, [
+          el('span', { class: 'dot', style: `background:${d.color}` }),
+          el('span', { class: 'item-title', text: d.name }),
+          !targets.length ? el('span', { class: 'pill', text: 'tanpa sosmed' }) : w ? el('span', { class: 'pill error', text: w.kind === 'setup' ? 'menunggu setup kantor' : 'akun belum terhubung' }) : el('span', { class: 'pill done', text: 'terhubung' }),
+        ]),
+        el('div', { class: 'item-sub one', title: chanLabel(d), text: `Akun: ${chanLabel(d)}` }),
+      ]);
+    });
+
+    rebuild(box, [
+      mock ? el('div', { class: 'alert ok', text: 'Mode simulasi (MOCK_SOCIAL=1): semua koneksi tiruan, tidak perlu setup apa pun.' }) : null,
+      !mock && !ytReady ? el('div', { class: 'alert warn', text: 'Koneksi YouTube belum disiapkan. Divisi belum bisa menghubungkan kanalnya sampai setup di bawah selesai.' }) : null,
+      section('Alur koneksi', flow),
+      mock ? null : section('Fondasi kantor', base),
+      section('Aplikasi per platform', el('div', { class: 'accs' }, platformCards)),
+      ytGuide,
+      section('Akun tiap divisi', [
+        el('div', { class: 'muted small', text: 'Akun dihubungkan oleh Manajer Sosmed masing-masing divisi. Klik divisi untuk membukanya.' }),
+        divRows.length ? el('div', { class: 'list' }, divRows) : el('div', { class: 'empty', text: 'Belum ada divisi.' }),
+      ]),
+    ]);
+  }
+
+  // ---------- Rak video ----------
+  // Galeri semua video yang pernah dibuat per divisi: tonton, lihat hasil QC & analitik kanal,
+  // lalu beri aksi (revisi, QC ulang, aturan Do & Don't, publikasi) tanpa pindah ke menu lain.
+  const hasVideo = (j) => (j.files || []).some((f) => f.name === 'final.mp4' && f.size > 0);
+  const shelfJobs = (divId) => jobsSorted().filter((j) => j.divisionId === divId && (j.status === 'done' || hasVideo(j) || j.revisions));
+  const isLive = (j) => !!(j.publish && ['published', 'partial'].includes(j.publish.status));
+  const titleOf = (j) => (j.publish && j.publish.meta && j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul';
+  const qcCache = new Map(); // jobId -> { key, text }
+  function videoState(j) {
+    if (['queued', 'running'].includes(j.status)) return [j.revisions ? 'Sedang direvisi' : 'Sedang diproses', 'running'];
+    if (j.status === 'error') return ['Gagal diproses', 'error'];
+    if (j.status === 'cancelled') return ['Dibatalkan', 'cancelled'];
+    if (j.qc === 'perbaikan') return ['QC: perlu perbaikan', 'error'];
+    if (isLive(j)) return [PUB_LABEL[j.publish.status], j.publish.status === 'partial' ? 'error' : 'done'];
+    if (j.publish && !['rejected', 'cancelled'].includes(j.publish.status)) return [PUB_LABEL[j.publish.status] || j.publish.status, PUB_PILL[j.publish.status] || ''];
+    if (j.qc === 'siap') return ['Siap unggah', 'queued'];
+    return ['Selesai', 'done'];
+  }
+  function openShelf(divisionId, jobId) {
+    if (S.selectedJob) closeJob();
+    const d = divOf(divisionId) || divOf(S.shelf.divisionId) || S.divisions[0];
+    S.shelf.divisionId = d ? d.id : null;
+    S.shelf.jobId = jobId || null;
+    $('shelfMsg').textContent = '';
+    switchTab('shelf');
+    if (d) office.focusDivision(d.id);
+  }
+  $('shelfDivision').onchange = () => {
+    S.shelf.divisionId = $('shelfDivision').value;
+    S.shelf.jobId = null;
+    S.shelf.filter = '';
+    $('shelfMsg').textContent = '';
+    office.focusDivision(S.shelf.divisionId);
+    renderShelf();
+  };
+  const shelfGo = (jobId) => {
+    S.shelf.jobId = jobId;
+    $('shelfMsg').textContent = '';
+    renderShelf();
+    document.querySelector('.modal-body').scrollTop = 0;
+  };
+  async function refreshStats(btn) {
+    btn.disabled = true;
+    btn.textContent = 'Mengambil…';
+    try {
+      await api('/api/social/stats/refresh', { method: 'POST', body: {} });
+      $('shelfMsg').textContent = 'Statistik diperbarui dari kanal.';
+    } catch (err) {
+      $('shelfMsg').textContent = `Gagal: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Perbarui statistik';
+    }
+  }
+
+  function renderShelf() {
+    if (S.tab !== 'shelf') return;
+    const sel = $('shelfDivision');
+    const box = $('shelfBody');
+    if (!S.divisions.length) {
+      sel.replaceChildren(el('option', { value: '', text: '— buat divisi dulu —' }));
+      box.dataset.sig = '';
+      return box.replaceChildren(el('div', { class: 'empty', text: 'Buat divisi dulu di tab CEO.' }));
+    }
+    if (!divOf(S.shelf.divisionId)) S.shelf.divisionId = divOf(S.sosmed.divisionId) ? S.sosmed.divisionId : S.divisions[0].id;
+    const optSig = S.divisions.map((d) => d.id + d.name).join('|');
+    if (sel.dataset.sig !== optSig) {
+      sel.dataset.sig = optSig;
+      sel.replaceChildren(...S.divisions.map((d) => el('option', { value: d.id, text: d.name })));
+    }
+    sel.value = S.shelf.divisionId;
+    const d = divOf(S.shelf.divisionId);
+    const j = S.shelf.jobId && S.jobs.get(S.shelf.jobId);
+    if (j && j.divisionId === d.id) return renderShelfDetail(d, j);
+    S.shelf.jobId = null;
+    renderShelfGrid(d);
+  }
+
+  function renderShelfGrid(d) {
+    const box = $('shelfBody');
+    const all = shelfJobs(d.id);
+    const f = S.shelf.filter || '';
+    const usedPlatforms = [...new Set(all.flatMap((j) => (j.publish ? Object.keys(j.publish.targets).filter((p) => j.publish.targets[p].status === 'done') : [])))];
+    const match = (j) =>
+      !f ||
+      (f === 'live' && isLive(j)) ||
+      (f === 'ready' && j.status === 'done' && j.qc === 'siap' && !isLive(j)) ||
+      (f === 'fix' && (j.qc === 'perbaikan' || ['error', 'cancelled'].includes(j.status))) ||
+      (f === 'work' && ['queued', 'running'].includes(j.status)) ||
+      (j.publish && j.publish.targets[f] && j.publish.targets[f].status === 'done');
+    const list = all.filter(match);
+    const sig = JSON.stringify([d.id, f, list.map((j) => [j.id, j.status, j.qc, titleOf(j), j.publish && j.publish.status, viewsOf(j), (j.files || []).find((x) => x.name === 'thumbnail.jpg')?.mtime])]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const count = (fn) => all.filter(fn).length;
+    const filters = [
+      ['', `Semua (${all.length})`],
+      ['live', `Tayang (${count(isLive)})`],
+      ['ready', `Belum tayang (${count((j) => j.status === 'done' && j.qc === 'siap' && !isLive(j))})`],
+      ['fix', `Perlu perbaikan (${count((j) => j.qc === 'perbaikan' || ['error', 'cancelled'].includes(j.status))})`],
+      ['work', `Sedang dikerjakan (${count((j) => ['queued', 'running'].includes(j.status))})`],
+      ...usedPlatforms.map((p) => [p, `${pInfo(p).name}`]),
+    ];
+    const total = all.reduce((a, j) => a + viewsOf(j), 0);
+    const anyLive = all.some(isLive);
+    rebuild(box, [
+      el('div', { class: 'row', style: 'align-items:center' }, [
+        el('div', { class: 'facts', style: 'flex:1' }, [
+          el('span', {}, [el('b', { text: String(all.length) }), ' video']),
+          el('span', {}, [el('b', { text: String(count(isLive)) }), ' tayang']),
+          el('span', {}, [el('b', { text: fmtViews(total) }), ' views total']),
+        ]),
+        anyLive ? el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Perbarui statistik', onclick: (e) => refreshStats(e.currentTarget) }) : null,
+      ]),
+      connectionWarning(d, true),
+      el('div', { class: 'chips' }, filters.map(([v, t]) => el('button', { type: 'button', class: `chip ${f === v ? 'on' : ''}`, text: t, onclick: () => ((S.shelf.filter = v), renderShelf()) }))),
+      list.length
+        ? el('div', { class: 'gallery' }, list.map((j) => {
+            const [label, pill] = videoState(j);
+            return el('div', { class: 'gcard', role: 'button', tabindex: '0', onclick: () => shelfGo(j.id), onkeydown: (e) => (e.key === 'Enter' ? shelfGo(j.id) : null) }, [
+              el('div', { class: 'gthumb' }, [thumbEl(j), el('span', { class: `gstatus ${pill}`, text: label })]),
+              el('div', { class: 'gtitle', text: titleOf(j) }),
+              el('div', { class: 'gmeta' }, [
+                isLive(j) ? el('span', { text: `${fmtViews(viewsOf(j))} views` }) : null,
+                ...(j.publish ? Object.keys(j.publish.targets).map((p) => el('span', { class: `badge-p ${j.publish.targets[p].status}`, title: `${pInfo(p).name}: ${TARGET_LABEL[j.publish.targets[p].status] || ''}`, text: `${pInfo(p).name} ${fmtViews((j.publish.stats[p] || {}).views)}` })) : []),
+              ]),
+              el('div', { class: 'muted small', text: j.publish && j.publish.publishedAt ? `Tayang ${fmtAt(j.publish.publishedAt, d)}` : `Dibuat ${fmtTime(j.createdAt)}${j.revisions ? ` · ${j.revisions}× revisi` : ''}` }),
+            ]);
+          }))
+        : el('div', { class: 'empty', text: all.length ? 'Tidak ada video untuk filter ini.' : 'Rak masih kosong. Video yang selesai diproduksi akan tersimpan di sini.' }),
+    ]);
+  }
+
+  // Laporan QC (04-publikasi.md) diambil sekali per versi berkas.
+  function qcReport(j) {
+    const f = (j.files || []).find((x) => x.name === '04-publikasi.md');
+    if (!f) return { state: 'none' };
+    const key = `${f.mtime}:${f.size}`;
+    const c = qcCache.get(j.id);
+    if (c && c.key === key) return c;
+    if (!c || c.key !== key) {
+      const entry = { key, state: 'loading' };
+      qcCache.set(j.id, entry);
+      api(`/api/jobs/${j.id}/files/04-publikasi.md`)
+        .then((txt) => Object.assign(entry, { state: 'ok', text: typeof txt === 'string' ? txt : JSON.stringify(txt) }))
+        .catch((err) => Object.assign(entry, { state: 'error', text: err.message }))
+        .finally(() => {
+          $('shelfBody').dataset.sig = '';
+          renderShelf();
+        });
+      return entry;
+    }
+    return c;
+  }
+  // Ambil bagian "Hasil QC" & "Kepatuhan Aturan CEO"; sisanya (bahan publikasi) dilipat.
+  function splitQc(text) {
+    const lines = String(text || '').split('\n');
+    const status = (lines.find((l) => /STATUS:/i.test(l)) || '').trim();
+    const parts = [];
+    let cur = { head: '', body: [] };
+    for (const l of lines) {
+      const m = l.match(/^#{1,4}\s+(.*)$/) || l.match(/^\*\*([^*]+)\*\*:?\s*$/);
+      if (m) {
+        parts.push(cur);
+        cur = { head: m[1].trim(), body: [] };
+      } else cur.body.push(l);
+    }
+    parts.push(cur);
+    const pick = parts.filter((p) => /QC|Kepatuhan|Catatan|Pemeriksaan/i.test(p.head));
+    return { status, qc: pick.map((p) => `### ${p.head}\n${p.body.join('\n')}`).join('\n\n') };
+  }
+
+  function renderShelfDetail(d, j) {
+    const box = $('shelfBody');
+    if (typingIn(box) && box.dataset.jobId === j.id) return;
+    const report = qcReport(j);
+    const rules = (S.rules || []).filter((r) => r.active !== false && (r.scope === 'all' || r.scope === d.id));
+    const sig = JSON.stringify([j.id, j.status, j.stageIndex, j.qc, j.activity, j.error, j.revisions, j.directives, j.publish, (j.files || []).map((f) => f.name + f.mtime), report.state, report.key, rules, d.social, S.social]);
+    if (box.dataset.sig === sig && box.dataset.jobId === j.id) return;
+    box.dataset.sig = sig;
+    box.dataset.jobId = j.id;
+    const pub = j.publish;
+    const running = ['queued', 'running'].includes(j.status);
+    const [label, pill] = videoState(j);
+
+    // Video (elemen dipertahankan agar pemutaran tidak terputus)
+    const mp4 = (j.files || []).find((f) => f.name === 'final.mp4' && f.size > 0);
+    let video = box.querySelector('video.socvideo');
+    const vkey = mp4 ? `${j.id}:${mp4.mtime}` : '';
+    if (!mp4) video = null;
+    else if (!video || video.dataset.key !== vkey) {
+      video = el('video', { class: 'socvideo', controls: '', preload: 'metadata', playsinline: '' });
+      video.dataset.key = vkey;
+      video.src = `/api/jobs/${j.id}/files/final.mp4?v=${Math.round(mp4.mtime)}`;
+    }
+
+    // --- analitik kanal ---
+    const live = pub ? Object.entries(pub.targets).filter(([, t]) => t.status === 'done') : [];
+    const sum = (k) => live.reduce((a, [p]) => a + ((pub.stats[p] || {})[k] || 0), 0);
+    const analytics = live.length
+      ? [
+          el('div', { class: 'row', style: 'align-items:center' }, [
+            el('div', { class: 'facts', style: 'flex:1' }, [el('span', {}, [el('b', { text: fmtViews(sum('views')) }), ' views']), el('span', {}, [el('b', { text: fmtViews(sum('likes')) }), ' suka']), el('span', {}, [el('b', { text: fmtViews(sum('comments')) }), ' komentar'])]),
+            el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Perbarui statistik', onclick: (e) => refreshStats(e.currentTarget) }),
+          ]),
+          ...live.map(([p, t]) => {
+            const s = pub.stats[p] || {};
+            const acc = ((d.social || {}).accounts || {})[p] || {};
+            return el('div', { class: 'ptarget' }, [
+              el('div', { class: 'item-head' }, [
+                el('b', { text: `${pInfo(p).name}` }),
+                el('span', { class: 'muted small', style: 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap', text: acc.name ? `· ${acc.name}` : '' }),
+                t.url ? el('a', { class: 'btn small ghost', href: t.url, target: '_blank', rel: 'noopener noreferrer', text: `Buka di ${pInfo(p).name}` }) : null,
+              ]),
+              el('div', { class: 'facts' }, [
+                el('span', {}, [el('b', { text: fmtViews(s.views) }), ' views']),
+                el('span', {}, [el('b', { text: fmtViews(s.likes) }), ' suka']),
+                el('span', {}, [el('b', { text: fmtViews(s.comments) }), ' komentar']),
+                el('span', { class: 'muted', text: `tayang ${fmtAt(t.publishedAt, d)}` }),
+                el('span', { class: 'muted', text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' }),
+              ]),
+              sparkline(s.history),
+            ]);
+          }),
+        ]
+      : [el('div', { class: 'muted small', text: pub && ['scheduled', 'uploading', 'waiting_approval'].includes(pub.status) ? 'Belum tayang. Statistik muncul setelah video tayang di kanal.' : 'Video ini belum tayang di kanal mana pun.' })];
+
+    // --- publikasi ---
+    const st = pub && pub.status;
+    const pubMsg = 'shelfMsg';
+    const pubBtns = [];
+    if (!pub && j.status === 'done' && j.qc === 'siap') {
+      pubBtns.push(el('button', { class: 'btn small primary', text: 'Kirim ke meja Sosmed', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const nj = await api(`/api/jobs/${j.id}/publish`, { method: 'POST', body: {} });
+          S.jobs.set(nj.id, nj);
+          $('shelfMsg').textContent = 'Dikirim ke meja Sosmed.';
+          renderSocial();
+        } catch (err) {
+          $('shelfMsg').textContent = `Gagal: ${err.message}`;
+          e.target.disabled = false;
+        }
+      } }));
+    }
+    if (st === 'waiting_approval') pubBtns.push(el('button', { class: 'btn small primary', text: 'Setujui (slot berikutnya)', onclick: () => pubAction(j, 'approve', {}, 'Disetujui dan dijadwalkan.', pubMsg) }));
+    if (pub && ['waiting_approval', 'scheduled', 'failed', 'partial', 'rejected', 'cancelled'].includes(st) && Object.keys(pub.meta || {}).length) pubBtns.push(el('button', { class: 'btn small', text: 'Terbitkan sekarang', onclick: () => confirm('Unggah video ini sekarang?') && pubAction(j, 'now', {}, 'Masuk antrean upload sekarang.', pubMsg) }));
+    if (pub && (['failed', 'partial'].includes(st) || Object.values(pub.targets).some((t) => ['failed', 'waiting_account'].includes(t.status)))) pubBtns.push(el('button', { class: 'btn small', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.', pubMsg) }));
+    if (pub) pubBtns.push(el('button', { class: 'btn small ghost', text: 'Caption & jadwal di meja Sosmed', onclick: () => openSocial(d.id, { jobId: j.id }) }));
+    if (['waiting_approval', 'scheduled', 'failed'].includes(st)) pubBtns.push(el('button', { class: 'btn small quiet danger push', text: 'Tolak', onclick: () => {
+      const reason = prompt('Alasan menolak (opsional):', '');
+      if (reason !== null) pubAction(j, 'reject', { reason }, 'Ditolak, tidak diunggah.', pubMsg);
+    } }));
+    const pending = pub ? Object.entries(pub.targets).filter(([, t]) => t.status !== 'done') : [];
+    const publication = [
+      kv([
+        ['Status', pub ? PUB_LABEL[st] || st : j.qc === 'siap' ? 'Belum dikirim ke meja Sosmed' : j.qc === 'perbaikan' ? 'Tertahan: QC minta perbaikan' : 'Belum siap'],
+        ['Jadwal', pub && pub.scheduledAt && !isLive(j) ? `${fmtAt(pub.scheduledAt, d)} (${tzOf(d)})` : ''],
+        ['Kanal tujuan', (d.social && d.social.targets && d.social.targets.length) ? chanLabel(d) : 'belum diatur'],
+        ['Alasan ditolak', pub && pub.rejectReason ? pub.rejectReason : ''],
+      ]),
+      ...pending.map(([p, t]) => el('div', { class: 'small' }, [el('b', { text: `${pInfo(p).name}: ` }), el('span', { class: ['failed', 'error', 'waiting_account'].includes(t.status) ? 'error' : 'muted', text: `${TARGET_LABEL[t.status] || t.status}${t.error ? ` — ${t.error}` : ''}` })])),
+      pub && pub.error ? el('div', { class: 'small error', text: pub.error }) : null,
+      j.qc === 'perbaikan' && !pub ? el('div', { class: 'muted small', text: 'Video dengan QC "perlu perbaikan" tidak bisa diunggah. Kirim revisi di bawah, lalu QC akan memeriksa ulang.' }) : null,
+      connectionWarning(d, true),
+      pubBtns.length ? el('div', { class: 'actionbar' }, pubBtns) : null,
+    ];
+
+    // --- hasil QC ---
+    let qcBody;
+    if (report.state === 'none') qcBody = [el('div', { class: 'muted small', text: running ? 'Laporan QC muncul setelah Editor selesai memeriksa.' : 'Belum ada laporan QC untuk video ini.' })];
+    else if (report.state === 'loading') qcBody = [el('div', { class: 'muted small', text: 'Memuat laporan QC…' })];
+    else if (report.state === 'error') qcBody = [el('div', { class: 'small error', text: `Gagal memuat laporan QC: ${report.text}` })];
+    else {
+      const { status, qc } = splitQc(report.text);
+      const qcDiv = el('div', { class: 'md' });
+      qcDiv.innerHTML = md(qc || report.text.split('\n').filter((l) => !/STATUS:/i.test(l)).slice(0, 30).join('\n'));
+      const fullDiv = el('div', { class: 'md' });
+      fullDiv.innerHTML = md(report.text);
+      qcBody = [
+        status ? el('div', { class: `alert ${/SIAP/i.test(status) ? 'ok' : 'bad'}`, text: status }) : null,
+        qcDiv,
+        el('details', { class: 'more', 'data-k': 'qcfull' }, [el('summary', { text: 'Laporan lengkap & bahan publikasi' }), fullDiv]),
+      ];
+    }
+    const redo = async (stage, text, okMsg, btn) => {
+      if (btn) btn.disabled = true;
+      try {
+        const nj = await api(`/api/jobs/${j.id}/directives`, { method: 'POST', body: { stage, text, redo: true } });
+        S.jobs.set(nj.id, nj);
+        $('shelfMsg').textContent = okMsg;
+        renderSocial();
+      } catch (err) {
+        $('shelfMsg').textContent = `Gagal: ${err.message}`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+    const liveWarn = isLive(j) ? ' Video ini sudah tayang: hasil revisi tidak diunggah ulang otomatis.' : '';
+    const qcBtn = !running && hasVideo(j)
+      ? el('button', { type: 'button', class: 'btn small', text: 'Minta QC ulang', onclick: (e) => {
+          const note = prompt(`Catatan untuk Editor QC (opsional). Editor akan memeriksa ulang video ini.${liveWarn}`, '');
+          if (note !== null) redo('review', note.trim(), 'Editor QC mulai memeriksa ulang.', e.currentTarget);
+        } })
+      : null;
+
+    // --- Do & Don't ---
+    const ruleType = el('select', {}, [el('option', { value: 'do', text: 'Lakukan' }), el('option', { value: 'dont', text: 'Jangan' })]);
+    const ruleText = el('input', { maxlength: '500', placeholder: 'Misal: Jangan memakai musik yang terlalu keras di awal' });
+    const revStage = el('select', {}, S.stages.map((s) => el('option', { value: s.id, text: `${s.staff} · ${s.name}`, selected: s.id === 'production' ? '' : undefined })));
+    const revText = el('textarea', { rows: '3', maxlength: '1500', placeholder: 'Apa yang perlu diubah dari video ini? Misal: Suara narator terlalu cepat; tambah teks di 3 detik pertama.' });
+    const ruleForm = el('form', { class: 'form' }, [
+      el('div', { class: 'row' }, [ruleType, ruleText]),
+      el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'submit', text: `Tambah aturan untuk ${d.name}` })]),
+    ]);
+    ruleForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const text = ruleText.value.trim();
+      if (!text) return ($('shelfMsg').textContent = 'Tulis aturannya dulu.');
+      try {
+        await api('/api/rules', { method: 'POST', body: { type: ruleType.value, text, scope: d.id } });
+        ruleText.value = '';
+        revText.value = `Sesuaikan video ini dengan aturan baru: ${ruleType.value === 'dont' ? 'JANGAN' : 'LAKUKAN'} — ${text}`;
+        $('shelfMsg').textContent = 'Aturan ditambahkan dan berlaku untuk video berikutnya. Jika video ini juga perlu disesuaikan, kirim revisi di bawah (arahan sudah diisi).';
+        revText.focus();
+      } catch (err) {
+        $('shelfMsg').textContent = `Gagal: ${err.message}`;
+      }
+    };
+    const rulesList = rules.length
+      ? el('div', { class: 'list' }, rules.map((r) => el('div', { class: 'directive' }, [el('span', { text: `${r.type === 'dont' ? '' : ''} ${r.text}` }), el('span', { class: 'muted small', style: 'flex:0 0 auto', text: r.scope === 'all' ? 'semua divisi' : 'divisi ini' })])))
+      : el('div', { class: 'muted small', text: 'Belum ada aturan untuk divisi ini.' });
+
+    // --- revisi ---
+    const revForm = el('form', { class: 'form' }, [
+      el('label', {}, ['Kerjakan ulang mulai tahap', revStage]),
+      revText,
+      el('div', { class: 'muted small', text: `Staf mengulang tahap yang dipilih dengan arahanmu, lalu tahap sesudahnya (termasuk QC) ikut diperbarui. Versi lama disimpan di folder versi-lama.${liveWarn}` }),
+      el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'submit', text: 'Kirim revisi', disabled: running ? '' : undefined })]),
+    ]);
+    revForm.onsubmit = (e) => {
+      e.preventDefault();
+      const text = revText.value.trim();
+      if (!text) return ($('shelfMsg').textContent = 'Tulis arahan revisinya dulu.');
+      const s = S.stages.find((x) => x.id === revStage.value);
+      if (!confirm(`${s.staff} akan mengerjakan ulang tahap ${s.name}, lalu tahap sesudahnya ikut diulang.${liveWarn} Lanjutkan?`)) return;
+      redo(s.id, text, `${s.staff} mulai mengerjakan revisi.`, e.submitter);
+      revText.value = '';
+    };
+    const foldSec = (k, title, body, open) => el('details', { class: 'fold', 'data-k': k, open: open ? '' : undefined }, [el('summary', { text: title }), el('div', { class: 'fold-body' }, body.filter(Boolean))]);
+    const dirItems = [];
+    S.stages.forEach((s) => {
+      for (const x of (j.directives && j.directives[s.id]) || []) {
+        dirItems.push(el('div', { class: 'directive' }, [
+          el('span', { text: `${s.staff}: ${x.text}` }),
+          el('button', { type: 'button', class: 'btn small quiet danger', text: 'Hapus', onclick: () => api(`/api/jobs/${j.id}/directives/${x.id}`, { method: 'DELETE' }).catch((err) => ($('shelfMsg').textContent = `Gagal: ${err.message}`)) }),
+        ]));
+      }
+    });
+
+    // --- berkas ---
+    const fileRows = (j.files || []).map((f) =>
+      el('div', { class: 'file' }, [
+        el('span', { class: 'fname', title: f.name, text: f.name }),
+        el('span', { class: 'muted small', text: fmtSize(f.size) }),
+        /\.(md|txt|json|srt|vtt)$/i.test(f.name) ? el('button', { type: 'button', class: 'btn small ghost', text: 'Lihat', onclick: () => viewFile(j, f.name) }) : null,
+        el('a', { class: 'btn small ghost', href: `/api/jobs/${j.id}/files/${encodeURIComponent(f.name)}?download=1`, text: 'Unduh' }),
+      ]),
+    );
+
+    rebuild(box, [
+      el('div', { class: 'detail' }, [
+        el('div', { class: 'row' }, [
+          el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Semua video', onclick: () => shelfGo(null) }),
+          el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Detail produksi (log & tahapan)', onclick: () => openJob(j.id) }),
+        ]),
+        el('div', { class: 'item-head' }, [el('h3', { class: 'item-title', style: 'white-space:normal', text: titleOf(j) }), el('span', { class: `pill ${pill}`, text: label })]),
+        kv([
+          ['Dibuat', fmtTime(j.createdAt)],
+          ['Selesai', j.stages && j.stages.review && j.stages.review.endedAt && j.status === 'done' ? fmtTime(j.stages.review.endedAt) : ''],
+          ['QC', j.qc ? (j.qc === 'siap' ? 'Siap diunggah' : 'Perlu perbaikan') : ''],
+          ['Revisi', j.revisions ? `${j.revisions} kali` : ''],
+          ['Biaya', j.costUsd ? `≈ $${j.costUsd.toFixed(2)}` : ''],
+        ]),
+        running || j.error ? el('div', { class: 'activity', style: j.error ? 'border-color:rgba(239,68,68,.6);color:#fecaca' : '', text: j.error || j.activity || 'Sedang dikerjakan…' }) : null,
+        running ? buildTimeline(j) : null,
+        video || el('div', { class: 'empty', text: running ? 'Video sedang dibuat ulang. Versi sebelumnya ada di folder versi-lama (lihat Detail produksi).' : 'File video tidak ditemukan.' }),
+        ...(isLive(j)
+          ? [section('Analitik kanal', analytics), section('Publikasi', publication.filter(Boolean))]
+          : [section('Publikasi', publication.filter(Boolean)), section('Analitik kanal', analytics)]),
+        foldSec('qc', 'Hasil QC', [qcBtn ? el('div', { class: 'actionbar' }, [qcBtn]) : null, ...qcBody], j.qc === 'perbaikan'),
+        foldSec('rules', `Aturan Do & Don't (${rules.length})`, [
+          el('div', { class: 'muted small', text: 'Aturan yang berlaku untuk video divisi ini. Editor QC memeriksa kepatuhannya di laporan QC.' }),
+          rulesList,
+          ruleForm,
+        ], false),
+        foldSec('revisi', dirItems.length ? `Revisi video (${dirItems.length} arahan)` : 'Revisi video', [
+          running ? el('div', { class: 'muted small', text: 'Video sedang dikerjakan. Revisi bisa dikirim lagi setelah selesai.' }) : null,
+          dirItems.length ? el('div', { class: 'list' }, [el('div', { class: 'muted small', text: `Arahan yang sudah diberikan${j.revisions ? ` · ${j.revisions}× revisi` : ''}:` }), ...dirItems]) : null,
+          revForm,
+        ], j.qc === 'perbaikan'),
+        el('details', { class: 'fold', 'data-k': 'files' }, [el('summary', { text: `Berkas (${fileRows.length})` }), el('div', { class: 'fold-body' }, [el('div', { class: 'files' }, fileRows.length ? fileRows : [el('div', { class: 'muted small', text: 'Tidak ada berkas.' })])])]),
+      ]),
+    ]);
+  }
 
   // ---------- identitas perusahaan ----------
   function renderCompany(fillForm) {
@@ -797,7 +2112,7 @@
     e.preventDefault();
     try {
       await api('/api/settings', { method: 'PUT', body: { company: { name: $('coName').value, tagline: $('coTagline').value, color: $('coColor').value } } });
-      $('coMsg').textContent = '✔ Papan reklame diperbarui.';
+      $('coMsg').textContent = 'Papan reklame diperbarui.';
     } catch (err) {
       $('coMsg').textContent = `Gagal: ${err.message}`;
     }
@@ -1004,11 +2319,11 @@
       parts.push(el('div', { class: 'explain small', text: 'Mengukur keadaan server… (sampel pertama muncul dalam beberapa detik)' }));
     } else {
       const warnBox = m.warnings.length
-        ? el('div', { class: 'list' }, m.warnings.map((w) => el('div', { class: `alert ${w.level}`, text: `⚠️ ${w.text}` })))
-        : el('div', { class: 'alert ok', text: '✅ Semua normal. Kantor tidak sedang membebani server secara berlebihan.' });
+        ? el('div', { class: 'list' }, m.warnings.map((w) => el('div', { class: `alert ${w.level}`, text: `${w.text}` })))
+        : el('div', { class: 'alert ok', text: 'Semua normal. Kantor tidak sedang membebani server secara berlebihan.' });
       parts.push(
         el('section', { class: 'ceo-section' }, [
-          el('h3', { text: '🖥️ Keadaan server' }),
+          el('h3', { text: 'Keadaan server' }),
           warnBox,
           el('div', { class: 'gauges' }, [
             gauge('CPU', m.cpu, `${m.cores} core · load ${m.load.join(' / ')}`),
@@ -1036,18 +2351,18 @@
         ]);
       parts.push(
         el('section', { class: 'ceo-section' }, [
-          el('h3', { text: '⚖️ Kantor vs service lain' }),
+          el('h3', { text: 'Kantor vs service lain' }),
           el('p', { class: 'muted small', text: 'Biru = proses Kantor Digital (server, agen Claude, render, ffmpeg). Abu = semua proses lain di mesin ini. CPU dihitung sebagai % dari seluruh mesin.' }),
           splitBar('CPU', m.kantor.cpu, m.others.cpu, 100, (v) => `${Math.round(v)}%`),
           splitBar('RAM', m.kantor.memMB, m.others.memMB, m.mem.total / 1048576, (v) => (v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${v} MB`)),
-          el('h4', { text: `🏢 Proses kantor (${m.kantor.count})` }),
+          el('h4', { text: `Proses kantor (${m.kantor.count})` }),
           el('div', { class: 'procs' }, [el('div', { class: 'proc head' }, [el('span', { text: 'Proses' }), el('span', { text: 'CPU' }), el('span', { text: 'RAM' })]), ...m.kantor.procs.map((p) => procRow(p, true))]),
-          el('h4', { text: '🧩 Proses lain teratas' }),
+          el('h4', { text: 'Proses lain teratas' }),
           el('div', { class: 'procs' }, [el('div', { class: 'proc head' }, [el('span', { text: 'Proses' }), el('span', { text: 'CPU' }), el('span', { text: 'RAM' })]), ...m.others.top.map((p) => procRow(p, false))]),
           m.services.length
             ? el('div', {}, [
-                el('h4', { text: '🔌 Service yang dipantau' }),
-                el('div', { class: 'list' }, m.services.map((s) => el('div', { class: `alert ${s.state === 'active' ? 'ok' : 'bad'}`, text: `${s.state === 'active' ? '🟢' : '🔴'} ${s.name}: ${s.state}` }))),
+                el('h4', { text: 'Service yang dipantau' }),
+                el('div', { class: 'list' }, m.services.map((s) => el('div', { class: `alert ${s.state === 'active' ? 'ok' : 'bad'}`, text: `${s.name}: ${s.state}` }))),
               ])
             : el('p', { class: 'muted small' }, ['Ingin memantau service lain di VPS (mis. nginx, mysql)? Isi ', el('code', { text: 'MONITOR_SERVICES=nginx,mysql' }), ' di .env lalu restart.']),
         ]),
@@ -1063,8 +2378,7 @@
         el('div', { class: 'muted small', text: title }),
         el('div', { class: 'big', text: `≈ $${(x.costUsd || 0).toFixed(2)}` }),
         el('div', { class: 'small', text: `${x.sessions || 0} sesi${x.errors ? ` · ${x.errors} gagal` : ''} · ${x.turns || 0} langkah` }),
-        el('div', { class: 'muted small', text: `masuk ${fmtTok(x.inputTokens)} · keluar ${fmtTok(x.outputTokens)}` }),
-        el('div', { class: 'muted small', text: `cache baca ${fmtTok(x.cacheReadTokens)} · tulis ${fmtTok(x.cacheWriteTokens)}` }),
+        el('div', { class: 'muted small', title: `cache baca ${fmtTok(x.cacheReadTokens)} · tulis ${fmtTok(x.cacheWriteTokens)}`, text: `token masuk ${fmtTok(x.inputTokens)} · keluar ${fmtTok(x.outputTokens)}` }),
       ]);
     const now = Date.now();
     const active = [...S.jobs.values()].filter((j) => j.status === 'running');
@@ -1082,12 +2396,12 @@
       ]);
     });
     if (S.assistant && S.assistant.busy) {
-      activeRows.push(el('div', { class: 'item', onclick: () => switchTab('assistant') }, [el('div', { class: 'item-head' }, [el('span', { class: 'dot', style: 'background:#7c3aed' }), el('span', { class: 'item-title', text: '🤖 Asisten CEO' }), el('span', { class: 'pill running', text: 'menjawab' })]), el('div', { class: 'item-sub', text: S.assistant.activity || '' })]));
+      activeRows.push(el('div', { class: 'item', onclick: () => switchTab('assistant') }, [el('div', { class: 'item-head' }, [el('span', { class: 'dot', style: 'background:#7c3aed' }), el('span', { class: 'item-title', text: 'Asisten CEO' }), el('span', { class: 'pill running', text: 'menjawab' })]), el('div', { class: 'item-sub', text: S.assistant.activity || '' })]));
     }
     let loginNote = null;
     if (u.credentialExpiresAt) {
       const days = Math.floor((new Date(u.credentialExpiresAt).getTime() - now) / 86400000);
-      loginNote = el('div', { class: `alert ${days <= 2 ? 'bad' : days <= 5 ? 'warn' : 'ok'}`, text: `🔑 Login Claude Code berakhir ${fmtTime(u.credentialExpiresAt)} (${days < 0 ? 'sudah lewat' : `${days} hari lagi`}). Perpanjang dengan "claude auth login" atau pakai "claude setup-token".` });
+      loginNote = el('div', { class: `alert ${days <= 2 ? 'bad' : days <= 5 ? 'warn' : 'ok'}`, text: `Login Claude Code berakhir ${fmtTime(u.credentialExpiresAt)} (${days < 0 ? 'sudah lewat' : `${days} hari lagi`}). Perpanjang dengan "claude auth login" atau pakai "claude setup-token".` });
     }
     const maxDay = Math.max(0.01, ...u.days.map((d) => d.costUsd || 0));
     const dayRows = u.days.slice(-7).reverse().map((d) =>
@@ -1098,28 +2412,27 @@
       ]),
     );
     const sessRows = [...S.sessions].reverse().slice(0, 40).map((s) => {
-      const who = s.kind === 'assistant' ? '🤖 Asisten' : `${divOf(s.divisionId)?.name || 'Divisi terhapus'} · ${stageName(s.stage)}`;
+      const who = s.kind === 'assistant' ? 'Asisten CEO' : `${divOf(s.divisionId)?.name || 'Divisi terhapus'} · ${stageName(s.stage)}`;
       return el('div', { class: `sess ${s.ok ? '' : 'fail'}`, title: s.error || '', onclick: s.jobId && S.jobs.has(s.jobId) ? () => openJob(s.jobId) : null }, [
-        el('div', { class: 'item-head' }, [
-          el('span', { class: 'item-title', text: who }),
-          el('b', { text: `≈ $${(s.costUsd || 0).toFixed(3)}` }),
+        el('div', { class: 'sess-top' }, [
+          el('span', { class: 'item-title', title: who, text: who }),
+          el('b', { class: 'sess-cost', text: `≈ $${(s.costUsd || 0).toFixed(3)}` }),
         ]),
-        el('div', { class: 'item-sub', text: `${s.title || ''}` }),
-        el('div', { class: 'item-sub', text: `${fmtTime(s.endedAt)} · ${fmtDur(s.durationMs)} · ${s.turns || 0} langkah · ${s.model || ''}${s.ok ? '' : ' · ❌ gagal'}` }),
-        el('div', { class: 'item-sub', text: `token masuk ${fmtTok(s.inputTokens)} · keluar ${fmtTok(s.outputTokens)} · cache baca ${fmtTok(s.cacheReadTokens)} · tulis ${fmtTok(s.cacheWriteTokens)}` }),
+        s.title ? el('div', { class: 'item-sub one', title: s.title, text: s.title }) : null,
+        el('div', { class: 'item-sub one', title: `cache baca ${fmtTok(s.cacheReadTokens)} · tulis ${fmtTok(s.cacheWriteTokens)}`, text: `${fmtTime(s.endedAt)} · ${fmtDur(s.durationMs)} · ${s.turns || 0} langkah · masuk ${fmtTok(s.inputTokens)} / keluar ${fmtTok(s.outputTokens)}${s.ok ? '' : ' · gagal'}` }),
       ]);
     });
     parts.push(
       el('section', { class: 'ceo-section' }, [
-        el('h3', { text: '🤖 Pemakaian Claude' }),
+        el('h3', { text: 'Pemakaian Claude' }),
         el('p', { class: 'muted small', text: 'Setiap tahap staf dan setiap pertanyaan ke asisten adalah satu sesi Claude Code. Angka "≈ $" adalah estimasi dari Claude Code (harga API), bukan tagihan langganan, tapi berguna untuk melihat sesi mana yang paling berat.' }),
         loginNote,
         el('div', { class: 'ucards' }, [card('Hari ini', today), card('Total tercatat', tot)]),
-        el('h4', { text: `⚡ Sesi aktif (${activeRows.length})` }),
+        el('h4', { text: `Sesi aktif (${activeRows.length})` }),
         activeRows.length ? el('div', { class: 'list' }, activeRows) : el('div', { class: 'muted small', text: 'Tidak ada sesi yang sedang berjalan.' }),
-        dayRows.length ? el('h4', { text: '📅 7 hari terakhir' }) : null,
+        dayRows.length ? el('h4', { text: '7 hari terakhir' }) : null,
         dayRows.length ? el('div', { class: 'list' }, dayRows) : null,
-        el('h4', { text: '🧾 Sesi terakhir' }),
+        el('h4', { text: 'Sesi terakhir' }),
         sessRows.length ? el('div', { class: 'list' }, sessRows) : el('div', { class: 'muted small', text: 'Belum ada sesi yang tercatat. Data muncul setelah tahap pertama selesai.' }),
       ]),
     );
@@ -1132,6 +2445,20 @@
   setInterval(() => {
     if (S.tab === 'server' && [...S.jobs.values()].some((j) => j.status === 'running')) renderServer();
   }, 2000);
+
+  // Kembali dari halaman login Google/Meta: buka tab Sosmed divisi itu dan tampilkan hasilnya.
+  let oauthHandled = false;
+  function handleOauthReturn() {
+    if (oauthHandled) return;
+    oauthHandled = true;
+    const q = new URLSearchParams(location.search);
+    if (!q.get('sosmed') && location.hash !== '#sosmed') return;
+    const divId = q.get('division');
+    const status = q.get('sosmed');
+    const msg = status === 'connected' ? `Akun ${pInfo(q.get('platform')).name} terhubung.` : status === 'error' ? `Gagal menghubungkan akun: ${q.get('msg') || 'tidak diketahui'}` : '';
+    history.replaceState(null, '', '/');
+    openSocial(divOf(divId) ? divId : null, { view: status ? 'settings' : 'queue', msg });
+  }
 
   // ---------- mulai ----------
   api('/api/me')
