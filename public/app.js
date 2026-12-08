@@ -1323,7 +1323,7 @@
 
   // Status setup aplikasi (dipakai bersama SEMUA divisi). Rahasia tidak pernah dikirim ke browser.
   function socialSetup() {
-    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {} };
+    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {}, policy: {} };
   }
   function socialReady(platform) {
     if (!S.social) return false;
@@ -1383,6 +1383,11 @@
     const urlIn = el('input', { type: 'url', value: st.publicUrl.value || location.origin, placeholder: 'https://kantor.domainmu.com', readonly: urlEnv ? 'readonly' : null, autocomplete: 'off', spellcheck: 'false' });
     const idIn = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: hasYt ? '•••••• tersimpan — isi untuk mengganti' : '1234-abcd.apps.googleusercontent.com', disabled: ytEnv ? 'disabled' : null });
     const secIn = el('input', { type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: hasYt ? '•••••• tersimpan — isi untuk mengganti' : 'GOCSPX-…', disabled: ytEnv ? 'disabled' : null });
+    const policy = st.policy || {};
+    const privEnv = !!(policy.source && policy.source.privacyUrl === 'env');
+    const termsEnv = !!(policy.source && policy.source.termsUrl === 'env');
+    const privIn = el('input', { type: 'url', value: policy.privacyUrl || '', placeholder: 'https://domainmu.com/policy', readonly: privEnv ? 'readonly' : null, autocomplete: 'off', spellcheck: 'false' });
+    const termsIn = el('input', { type: 'url', value: policy.termsUrl || '', placeholder: 'https://domainmu.com/terms', readonly: termsEnv ? 'readonly' : null, autocomplete: 'off', spellcheck: 'false' });
     const msg = el('p', { class: 'muted small' });
     const redirectCode = el('code', { style: 'flex:1' });
     const redirectOf = () => `${(urlIn.value || '').trim().replace(/\/+$/, '') || location.origin}/api/oauth/youtube/callback`;
@@ -1410,6 +1415,11 @@
       try {
         let r = null;
         if (!urlEnv && urlIn.value.trim() !== (st.publicUrl.value || '')) r = await api('/api/social/setup/public-url', { method: 'PUT', body: { url: urlIn.value } });
+        const pv = privIn.value.trim();
+        const tv = termsIn.value.trim();
+        if ((!privEnv && pv !== (policy.privacyUrl || '')) || (!termsEnv && tv !== (policy.termsUrl || ''))) {
+          r = await api('/api/social/setup/policy', { method: 'PUT', body: { privacyUrl: privEnv ? undefined : pv, termsUrl: termsEnv ? undefined : tv } });
+        }
         if (!ytEnv && id) r = await api('/api/social/setup/youtube', { method: 'PUT', body: { clientId: id, clientSecret: sec } });
         idIn.value = '';
         secIn.value = '';
@@ -1424,7 +1434,7 @@
         save.disabled = false;
       }
     } }, [
-      el('div', { class: 'muted small', text: 'Cukup sekali untuk semua divisi. Setelah tersimpan, Manajer Sosmed tiap divisi tinggal klik Hubungkan dan memilih kanalnya sendiri.' }),
+      el('div', { class: 'muted small', text: 'Kantor ini memakai client Google milikmu sendiri, karena ketentuan Google tidak mengizinkan client dibagikan antar pemasang. Cukup sekali untuk semua divisi. Setelah tersimpan, Manajer Sosmed tiap divisi tinggal klik Hubungkan dan memilih kanalnya sendiri.' }),
       el('div', { class: 'setup-step' }, [
         el('b', { text: '1. Alamat kantor ini' }),
         el('label', {}, [el('span', { class: 'muted small', text: urlEnv ? 'Diatur dari .env (PUBLIC_URL).' : 'Alamat yang kamu pakai untuk membuka kantor. https wajib, kecuali localhost.' }), urlIn]),
@@ -1440,25 +1450,52 @@
         ytEnv ? el('div', { class: 'muted small', text: 'Diatur dari .env (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).' }) : null,
         el('label', {}, [el('span', { text: 'Client ID' }), idIn]),
         el('label', {}, [el('span', { text: 'Client secret' }), secIn]),
-        el('div', { class: 'muted small', text: 'Disimpan terenkripsi di server dan tidak pernah ditampilkan lagi. Mengganti client membuat kanal yang sudah terhubung perlu dihubungkan ulang.' }),
+        el('div', { class: 'muted small', text: 'Disimpan terenkripsi di server dan tidak pernah ditampilkan lagi. Client lama tetap dipakai sampai client baru berhasil disimpan. Mengganti client membuat kanal yang sudah terhubung perlu dihubungkan ulang.' }),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '4. Kebijakan privasi & ketentuan (untuk publish aplikasi)' }),
+        el('div', { class: 'muted small', text: 'Google meminta kedua tautan ini di OAuth consent screen sebelum aplikasi bisa dipublish dan diaudit. Tautannya juga tampil di samping tombol Hubungkan. Boleh dikosongkan selama aplikasi masih berstatus Testing.' }),
+        el('label', {}, [el('span', { text: privEnv ? 'Kebijakan privasi (diatur dari .env)' : 'Kebijakan privasi' }), privIn]),
+        el('label', {}, [el('span', { text: termsEnv ? 'Ketentuan layanan (diatur dari .env)' : 'Ketentuan layanan' }), termsIn]),
       ]),
       msg,
       el('div', { class: 'row end' }, [
-        hasYt && st.youtube.source === 'app' ? el('button', { type: 'button', class: 'btn danger', text: 'Hapus client', onclick: async () => {
-          if (!confirm('Hapus Client ID & secret Google dari kantor? Upload YouTube berhenti sampai diisi lagi.')) return;
-          try {
-            S.social = await api('/api/social/setup/youtube', { method: 'DELETE' });
-            closeDialog();
-            renderSocial();
-          } catch (err) {
-            msg.className = 'error';
-            msg.textContent = err.message;
-          }
+        canResetYoutube() ? el('button', { type: 'button', class: 'btn quiet danger', text: 'Reset setup', onclick: async () => {
+          if (await resetYoutubeSetup((m) => { msg.className = 'error'; msg.textContent = m; })) closeDialog();
         } }) : null,
         save,
       ]),
     ]);
     openDialog('Setup YouTube', form);
+  }
+
+  // Reset tersedia jika client diisi dari kantor, atau belum ada client tapi masih ada kanal terhubung.
+  function canResetYoutube() {
+    const yt = socialSetup().youtube || {};
+    if (yt.source === 'env') return false;
+    return yt.source === 'app' || S.divisions.some((d) => d.social && d.social.accounts && d.social.accounts.youtube && d.social.accounts.youtube.connected);
+  }
+  async function resetYoutubeSetup(showError) {
+    if (!confirm('Reset setup YouTube?\n\nSemua kanal divisi diputus (akses dicabut di Google dan statistiknya dihapus), lalu Client ID dan secret dihapus. Alamat kantor dan tautan kebijakan tetap. Setelah itu setup bisa diulang dari awal.')) return false;
+    try {
+      const r = await api('/api/social/setup/youtube/reset', { method: 'POST' });
+      S.social = r;
+      renderSocial();
+      $('extMsg').textContent = `Setup YouTube direset${r.disconnected ? `, ${r.disconnected} kanal divisi diputus` : ''}. Setup bisa dimulai lagi kapan saja.`;
+      return true;
+    } catch (err) {
+      showError(err.message);
+      return false;
+    }
+  }
+  // Syarat YouTube API: pengguna menyetujui Ketentuan YouTube dan kebijakan privasi sebelum menghubungkan.
+  function consentNote() {
+    const pol = socialSetup().policy || {};
+    const a = (href, text) => el('a', { href, target: '_blank', rel: 'noopener', text });
+    const parts = ['Dengan menghubungkan, kamu menyetujui ', a('https://www.youtube.com/t/terms', 'Ketentuan Layanan YouTube'), ' dan ', a('https://policies.google.com/privacy', 'Kebijakan Privasi Google')];
+    if (pol.privacyUrl) parts.push(', serta ', a(pol.privacyUrl, 'kebijakan privasi'), pol.termsUrl ? ' dan ' : '', pol.termsUrl ? a(pol.termsUrl, 'ketentuan') : '', ' kantor ini');
+    parts.push('. Akses bisa dicabut kapan saja lewat tombol Putuskan atau ', a('https://security.google.com/settings/security/permissions', 'pengaturan keamanan akun Google'), '.');
+    return el('div', { class: 'muted small consent' }, parts);
   }
 
   function renderSocialSettings(d) {
@@ -1492,7 +1529,10 @@
       const btns = [];
       if (p.available) {
         const ready = socialReady(p.id);
-        if (ready && (!a.connected || a.error)) btns.push(el('a', { class: 'btn small primary', href: connectHref, text: a.connected ? 'Hubungkan ulang' : 'Hubungkan' }));
+        if (ready && (!a.connected || a.error)) {
+          btns.push(el('a', { class: 'btn small primary', href: connectHref, text: a.connected ? 'Hubungkan ulang' : 'Hubungkan' }));
+          if (p.id === 'youtube') lines.push(consentNote());
+        }
         if (!ready) btns.push(el('button', { type: 'button', class: 'btn small', title: 'Setup koneksi aplikasi ada di Ruang CEO', text: 'Minta setup ke Hub. Eksternal', onclick: () => openExternal() }));
       }
       if (p.available && a.connected) btns.push(el('button', { class: 'btn small quiet danger push', text: 'Putuskan', onclick: async () => {
@@ -1631,10 +1671,17 @@
       el('li', {}, [el('b', { text: 'Berjalan otomatis' }), el('div', { class: 'small', text: 'Video yang lolos QC diunggah sesuai jadwal; hasil dan statistiknya terlihat di Rak video.' })]),
     ]);
 
+    const pol = st.policy || {};
+    const polBoth = !!(pol.privacyUrl && pol.termsUrl);
     const base = el('div', { class: 'accs' }, [
       mock ? null : extCard('Alamat kantor', !!st.publicUrl.value, st.publicUrl.value || 'Belum diisi', [
         st.publicUrl.value ? `${src(st.publicUrl.source)} · dipakai untuk alamat kembali (redirect) setelah login platform.` : 'Diisi di langkah 1 Setup YouTube.',
       ]),
+      mock ? null : extCard('Kebijakan privasi & ketentuan', polBoth ? true : null, polBoth ? 'Terisi' : 'Belum lengkap', [
+        polBoth ? null : 'Wajib sebelum aplikasi Google dipublish dan diaudit. Selama masih Testing boleh kosong.',
+        pol.privacyUrl ? el('div', { class: 'small one' }, ['Privasi: ', el('a', { href: pol.privacyUrl, target: '_blank', rel: 'noopener', text: pol.privacyUrl })]) : null,
+        pol.termsUrl ? el('div', { class: 'small one' }, ['Ketentuan: ', el('a', { href: pol.termsUrl, target: '_blank', rel: 'noopener', text: pol.termsUrl })]) : null,
+      ], [el('button', { type: 'button', class: 'btn small ghost', text: 'Atur tautan', onclick: openYoutubeSetup })]),
     ]);
 
     const platformCards = platformsInfo().map((p) => {
@@ -1646,13 +1693,22 @@
       const cfg = st[p.id] || {};
       if (p.id !== 'youtube') return extCard(`${p.name}`, ready, ready ? 'Siap' : 'Belum disetup', [], [guideBtn]);
       return extCard(`${p.name}`, ready, ready ? 'Siap dipakai semua divisi' : cfg.configured ? 'Client tersimpan, tapi fondasi belum lengkap' : 'Belum disetup', [
-        cfg.configured ? `Client Google ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client ID & Client secret dari Google Cloud (±10 menit, sekali saja).',
+        cfg.configured ? `Client Google milik kantor ini, ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client ID & Client secret dari proyek Google Cloud milikmu sendiri (±10 menit, sekali saja).',
       ], [
         el('button', { type: 'button', class: `btn small ${ready ? 'ghost' : 'primary'}`, text: ready ? 'Ubah setup' : 'Mulai setup YouTube', onclick: openYoutubeSetup }),
         guideBtn,
+        canResetYoutube() ? el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Reset setup', onclick: () => resetYoutubeSetup((m) => ($('extMsg').textContent = `Gagal reset: ${m}`)) }) : null,
       ]);
     });
 
+    const ownClient = mock ? null : el('details', { class: 'fold', 'data-k': 'ownclient' }, [
+      el('summary', { text: 'Kenapa tiap kantor memakai client Google sendiri?' }),
+      el('div', { class: 'fold-body' }, [
+        el('p', { class: 'small', text: 'Kode Kantor Digital terbuka untuk umum. Ketentuan Google API melarang client ID dan secret dibagikan ke pihak lain atau ditanam di proyek open source. Karena itu kantor ini tidak membawa client bawaan, dan tidak boleh memakai client milik pemasang lain.' }),
+        el('p', { class: 'small', text: 'Dengan client sendiri, kuota upload (100 video per hari per proyek), status verifikasi, dan audit YouTube sepenuhnya milikmu, dan kanal yang terhubung hanya bisa diakses kantor ini.' }),
+        el('p', { class: 'small', text: 'Kalau setup macet, pakai Reset setup di kartu YouTube: semua kanal diputus, client dihapus, lalu setup bisa diulang dari awal.' }),
+      ]),
+    ]);
     const ytGuide = !mock && window.SOCIAL_GUIDES && window.SOCIAL_GUIDES.youtube
       ? el('details', { class: 'fold', 'data-k': 'ytguide', open: ytReady ? null : '' }, [
           el('summary', { text: 'Tata cara setup awal YouTube' }),
@@ -1682,6 +1738,7 @@
       section('Alur koneksi', flow),
       mock ? null : section('Fondasi kantor', base),
       section('Aplikasi per platform', el('div', { class: 'accs' }, platformCards)),
+      ownClient,
       ytGuide,
       section('Akun tiap divisi', [
         el('div', { class: 'muted small', text: 'Akun dihubungkan oleh Manajer Sosmed masing-masing divisi. Klik divisi untuk membukanya.' }),

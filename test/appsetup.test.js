@@ -78,3 +78,45 @@ test('validasi input', () => {
   assert.throws(() => cleanPublicUrl('https://kantor.test/sub'), /path/);
   assert.throws(() => cleanPublicUrl('javascript:alert(1)'), /https/);
 });
+
+test('tautan kebijakan: https wajib, tersimpan di settings, dan .env tidak bisa ditimpa', () => {
+  const dir = tmp();
+  const cfg = { dataDir: dir, secretKey: '', mockSocial: false, publicUrl: '', googleClientId: '', googleClientSecret: '', privacyUrl: '', termsUrl: 'https://env.example/terms' };
+  const store = fakeStore();
+  const setup = new AppSetup({ cfg, secrets: Secrets.fromConfig(cfg), store });
+  assert.throws(() => setup.setPolicyLinks({ privacyUrl: 'http://contoh.id/policy' }), /https/);
+  assert.throws(() => setup.setPolicyLinks({ privacyUrl: 'javascript:alert(1)' }), /https/);
+  const info = setup.setPolicyLinks({ privacyUrl: 'https://zanetc.id/policy', termsUrl: 'https://lain.id/terms' });
+  assert.equal(info.policy.privacyUrl, 'https://zanetc.id/policy');
+  assert.equal(info.policy.termsUrl, 'https://env.example/terms', 'nilai .env tetap');
+  assert.equal(store.data.settings.social.privacyUrl, 'https://zanetc.id/policy');
+  assert.equal(store.data.settings.social.termsUrl, undefined);
+  // termuat setelah restart
+  const cfg2 = { ...cfg, privacyUrl: '' };
+  const again = new AppSetup({ cfg: cfg2, secrets: Secrets.fromConfig(cfg2), store });
+  assert.equal(again.info().policy.privacyUrl, 'https://zanetc.id/policy');
+  // dikosongkan
+  assert.equal(again.setPolicyLinks({ privacyUrl: '' }).policy.privacyUrl, null);
+});
+
+test('reset YouTube: memutus semua divisi lalu menghapus client; ditolak jika client dari .env', async () => {
+  const dir = tmp();
+  const cfg = { dataDir: dir, secretKey: '', mockSocial: false, publicUrl: 'https://kantor.contoh.id', googleClientId: '', googleClientSecret: '' };
+  const store = fakeStore();
+  const secrets = Secrets.fromConfig(cfg);
+  const setup = new AppSetup({ cfg, secrets, store });
+  setup.saveYoutube({ clientId: ID, clientSecret: SECRET });
+  let called = null;
+  const r = await setup.resetYoutube(async (platform) => ((called = platform), 2));
+  assert.equal(called, 'youtube');
+  assert.equal(r.disconnected, 2);
+  assert.equal(r.youtube.configured, false);
+  assert.equal(secrets.loadApp('youtube'), null);
+  assert.equal(cfg.publicUrl, 'https://kantor.contoh.id', 'alamat kantor tetap');
+
+  const envCfg = { dataDir: tmp(), secretKey: '', mockSocial: false, publicUrl: '', googleClientId: ID, googleClientSecret: SECRET };
+  const envSetup = new AppSetup({ cfg: envCfg, secrets: Secrets.fromConfig(envCfg), store: fakeStore() });
+  let touched = false;
+  await assert.rejects(envSetup.resetYoutube(async () => ((touched = true), 0)), /\.env/);
+  assert.equal(touched, false, 'akun tidak diputus jika reset ditolak');
+});

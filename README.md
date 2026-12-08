@@ -314,11 +314,16 @@ Setiap video berstatus **SIAP UPLOAD** dari QC masuk ke meja **Manajer Sosmed** 
    - Aktifkan **YouTube Data API v3**.
    - Di **OAuth consent screen**, pilih *External*, lalu klik **Publish app**.
    - Di **Credentials**, buat **OAuth client ID** tipe *Web application* dengan redirect URI yang ditampilkan di modal. Ada tombol **Salin**.
-3. **Tempel Client ID dan Client secret**, lalu klik **Simpan**.
+3. **Tempel Client ID dan Client secret**, lalu klik **Simpan**. Client lama tetap dipakai sampai client baru berhasil disimpan.
+4. **Kebijakan privasi & ketentuan** (opsional selama *Testing*, wajib sebelum publish dan audit): tautan https ke halaman kebijakan milikmu. Tautan yang sama diisi di Google Auth Platform → *Branding*, dan tampil di samping tombol **Hubungkan** bersama Ketentuan Layanan YouTube dan Kebijakan Privasi Google.
+
+**Setiap pemasang memakai client Google miliknya sendiri.** Ketentuan Google API melarang client ID dan secret dibagikan ke pihak lain atau ditanam di proyek open source. Karena itu repo ini tidak membawa client bawaan. Jangan pernah meng-commit client-mu ke repo. Kuota (100 upload per hari per proyek), verifikasi, dan audit YouTube berlaku per proyek Google Cloud.
+
+**Setup macet?** Klik **Reset setup** di kartu YouTube (Manager Hubungan Eksternal). Semua kanal divisi diputus (akses dicabut di Google, statistiknya dihapus), lalu client dihapus. Alamat kantor dan tautan kebijakan tetap. Setelah itu setup bisa diulang dari awal. Reset tidak tersedia jika client diatur dari `.env`.
 
 Client ID dan secret disimpan terenkripsi (AES-256-GCM) di `data/secrets/_app-youtube.json` dan tidak pernah dikirim balik ke browser. Kunci enkripsi dibuat otomatis di `data/secrets/.master-key`, jadi **ikutkan folder `data/` saat backup**.
 
-Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`). Kalau diisi di sana, nilai dari `.env` yang dipakai dan terkunci di aplikasi.
+Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PRIVACY_URL`, `TERMS_URL`). Kalau diisi di sana, nilai dari `.env` yang dipakai dan terkunci di aplikasi.
 
 **Panduan langkah demi langkah** untuk YouTube, Instagram, Facebook, dan TikTok ada di aplikasi: tombol **Panduan** di setiap kartu platform pada panel Manager Hubungan Eksternal (Ruang CEO). Isinya: yang perlu disiapkan, langkah dengan tautan langsung ke console, redirect URI siap salin, dan batasan tiap platform (misalnya TikTok hanya bisa posting privat sebelum lolos audit). Instagram, Facebook, dan TikTok sudah bisa disiapkan dari sekarang, karena proses review/audit mereka memakan waktu. Teks panduan ada di `public/guides.js`.
 
@@ -348,6 +353,7 @@ Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE
 - Proyek API yang belum lolos audit YouTube bisa dipaksa mengunggah sebagai **privat**. Kuota harian upload juga terbatas. Cek di Google Cloud Console → *APIs & Services → Quotas*.
 - Token disimpan terenkripsi di `data/secrets/`. Token tidak pernah dikirim ke browser atau ditulis ke log. Jangan ganti atau hapus kunci enkripsi (`SECRET_KEY` atau `.master-key`) setelah akun terhubung. Kalau terlanjur, isi ulang setup dan hubungkan ulang semua akun.
 - Callback OAuth tetap bisa diakses tanpa login kantor, tetapi dilindungi `state` bertanda tangan yang kedaluwarsa dalam 10 menit dan hanya bisa dipakai sekali.
+- **Data YouTube mengikuti kebijakan YouTube API:** **Putuskan** mencabut akses di Google lalu menghapus token dan statistik divisi itu. Jika Google terus menolak akses lebih dari 3 hari (dicabut dari akun Google atau kedaluwarsa), token dan statistiknya dihapus otomatis. Riwayat statistik hanya menyimpan 30 hari terakhir. Asisten CEO (Claude) tidak bisa membaca `data/secrets/` maupun `data/state.json` (berisi nama kanal dan statistik dari YouTube), jadi data akun Google tidak dikirim ke model AI. Semua staf AI juga memegang **batas konten bawaan** (tanpa konten seksual/intim, tanpa meniru orang nyata, tanpa kekerasan grafis) yang diperiksa ulang Editor QC dan tidak bisa dilonggarkan lewat aturan CEO.
 
 ---
 
@@ -375,7 +381,8 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `MOCK_MODE` / `MOCK_SPEED` | `0` / `1` | Mode simulasi dan kecepatannya |
 | `PUBLIC_URL` | — | Opsional, bisa diisi dari aplikasi. Alamat publik kantor untuk callback OAuth |
 | `SECRET_KEY` | otomatis | Opsional. Kunci enkripsi token dan client (64 hex). Kosong = dibuat otomatis di `data/secrets/.master-key` |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Opsional, bisa diisi dari aplikasi (Manager Hubungan Eksternal di Ruang CEO) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Opsional, bisa diisi dari aplikasi (Manager Hubungan Eksternal di Ruang CEO). Milikmu sendiri, jangan di-commit |
+| `PRIVACY_URL` / `TERMS_URL` | — | Opsional, bisa diisi dari aplikasi. Tautan https kebijakan privasi dan ketentuan kantor ini, wajib sebelum aplikasi Google dipublish dan diaudit |
 | `MOCK_SOCIAL` | ikut `MOCK_MODE` | Upload tiruan tanpa layanan luar |
 | `STATS_INTERVAL_HOURS` | `6` | Interval pembaruan views/likes |
 | `MAX_CONCURRENT_UPLOADS` | `1` | Upload yang boleh berjalan bersamaan |
@@ -409,6 +416,8 @@ Pekerjaan yang belum kebagian giliran ditandai ⏳. Pantau tab **Server**: kalau
 | Tombol **Hubungkan** belum muncul | Selesaikan dulu setup YouTube di **Manager Hubungan Eksternal** (Ruang CEO) |
 | Google menampilkan `redirect_uri_mismatch` | *Authorized redirect URI* di Google Cloud harus persis sama dengan yang tampil di modal Setup YouTube (Manager Hubungan Eksternal) |
 | Kartu akun meminta **Hubungkan ulang** setiap ±7 hari | Aplikasi OAuth masih berstatus *Testing*. Klik **Publish app** di OAuth consent screen |
+| Setup YouTube berantakan atau client salah | **Reset setup** di kartu YouTube (Manager Hubungan Eksternal), lalu ulangi setup |
+| Statistik video hilang setelah akun lama bermasalah | Google menolak akses akun itu lebih dari 3 hari, jadi datanya dihapus sesuai kebijakan YouTube API. Hubungkan ulang, dan statistik terkumpul lagi |
 | Video terunggah sebagai privat walau diatur publik | Proyek API belum lolos audit YouTube. Ajukan audit, atau ubah visibilitas manual di YouTube Studio |
 | Upload tidak jalan padahal sudah dijadwalkan | Cek tuas **Jeda semua** di CEO dan jeda per divisi. Upload juga menunggu render Studio selesai agar mesin tidak kehabisan RAM |
 | Tab Actions menampilkan "Deploy dilewati" | Secret `SSH_HOST`, `SSH_USER`, atau `SSH_KEY` belum diisi di GitHub (langkah 5.8). Tes tetap berjalan |

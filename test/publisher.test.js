@@ -260,3 +260,78 @@ test('video yang sudah selesai bisa dikirim ke meja Sosmed sekali saja', () => {
   k.qc = 'perbaikan';
   assert.throws(() => pub.enqueue(k.id), /QC/);
 });
+
+// ---------- kebijakan data YouTube API ----------
+const DAY_MS = 24 * 3600e3;
+const withStats = (div, job, views = 10) => {
+  job.publish = job.publish || { targets: {}, stats: {} };
+  job.publish.targets.youtube = { status: 'done', postId: `v-${job.id}`, publishedAt: Date.now() - 40 * DAY_MS };
+  job.publish.stats.youtube = { views, likes: 1, comments: 0, updatedAt: Date.now(), history: [[Date.now(), views]] };
+};
+
+test('putuskan akun menghapus token dan statistik divisi itu saja', async () => {
+  const { pub, secrets, mkDiv, mkJob, connect } = setup();
+  const A = mkDiv('A');
+  const B = mkDiv('B');
+  await connect(A);
+  await connect(B);
+  const ja = mkJob(A, 'a');
+  const jb = mkJob(B, 'b');
+  withStats(A, ja);
+  withStats(B, jb);
+  await pub.disconnect(A.id, 'youtube');
+  assert.equal(secrets.load(A.id, 'youtube'), null);
+  assert.equal(ja.publish.stats.youtube, undefined);
+  assert.ok(jb.publish.stats.youtube, 'divisi lain tidak tersentuh');
+  assert.ok(secrets.load(B.id, 'youtube'));
+});
+
+test('akses ditolak Google > 3 hari: token dan statistik dihapus; < 3 hari: dibiarkan', async () => {
+  const { pub, secrets, mkDiv, mkJob, connect } = setup();
+  const A = mkDiv('Lama');
+  const B = mkDiv('Baru');
+  await connect(A);
+  await connect(B);
+  const ja = mkJob(A, 'a');
+  const jb = mkJob(B, 'b');
+  withStats(A, ja);
+  withStats(B, jb);
+  pub._accountError(A, 'youtube', 'invalid_grant');
+  pub._accountError(B, 'youtube', 'invalid_grant');
+  A.social.accounts.youtube.authFailedAt = Date.now() - 4 * DAY_MS;
+  pub._purgeRevoked(Date.now());
+  assert.equal(ja.publish.stats.youtube, undefined);
+  assert.equal(secrets.load(A.id, 'youtube'), null);
+  assert.equal(A.social.accounts.youtube.connected, false);
+  assert.ok(jb.publish.stats.youtube, 'masih dalam masa tenggang');
+  assert.ok(secrets.load(B.id, 'youtube'));
+});
+
+test('riwayat statistik hanya menyimpan titik 30 hari terakhir', async () => {
+  const { pub, mkDiv, mkJob, connect } = setup();
+  const A = mkDiv('A');
+  await connect(A);
+  const j = mkJob(A, 'a');
+  withStats(A, j);
+  j.publish.stats.youtube.history = [[Date.now() - 45 * DAY_MS, 1], [Date.now() - 31 * DAY_MS, 2], [Date.now() - 2 * DAY_MS, 3]];
+  await pub.statsTick(true);
+  const h = j.publish.stats.youtube.history;
+  assert.ok(h.every(([t]) => Date.now() - t <= 30 * DAY_MS), JSON.stringify(h));
+  assert.equal(h.length, 2);
+});
+
+test('disconnectAll memutus semua divisi yang terhubung', async () => {
+  const { pub, secrets, mkDiv, mkJob, connect } = setup();
+  const A = mkDiv('A');
+  const B = mkDiv('B');
+  mkDiv('Tanpa akun');
+  await connect(A);
+  await connect(B);
+  const ja = mkJob(A, 'a');
+  withStats(A, ja);
+  assert.equal(await pub.disconnectAll('youtube'), 2);
+  assert.equal(secrets.load(A.id, 'youtube'), null);
+  assert.equal(secrets.load(B.id, 'youtube'), null);
+  assert.equal(ja.publish.stats.youtube, undefined);
+  assert.equal(B.social.accounts.youtube.connected, false);
+});

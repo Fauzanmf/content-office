@@ -10,7 +10,7 @@ window.SOCIAL_GUIDES = {
     steps: [
       { t: 'Buat proyek Google Cloud', d: 'Beri nama bebas, misal "Kantor Digital". Kalau sudah punya proyek, pilih saja.', link: 'https://console.cloud.google.com/projectcreate', lt: 'Buat proyek' },
       { t: 'Aktifkan YouTube Data API v3', d: 'Pastikan proyek yang benar terpilih di bagian atas, lalu klik Enable.', link: 'https://console.cloud.google.com/apis/library/youtube.googleapis.com', lt: 'Buka YouTube Data API v3' },
-      { t: 'Branding', d: 'Google Auth Platform → Branding → Get started. Isi nama aplikasi, email dukungan, dan email kontak developer. Logo dan domain tidak wajib.', link: 'https://console.cloud.google.com/auth/branding', lt: 'Buka Branding' },
+      { t: 'Branding', d: 'Google Auth Platform → Branding → Get started. Isi nama aplikasi, email dukungan, dan email kontak developer. Untuk publish dan audit, isi juga Application privacy policy link dan Application terms of service link (sama dengan langkah 4 di Setup YouTube). Selama masih Testing, tautan dan logo boleh kosong.', link: 'https://console.cloud.google.com/auth/branding', lt: 'Buka Branding' },
       { t: 'Audience → External → Publish app', d: 'Pilih External, lalu klik Publish app agar statusnya "In production". Kalau dibiarkan "Testing", akun harus didaftarkan sebagai test user dan sambungan putus setiap ±7 hari. Verifikasi Google tidak wajib untuk dipakai sendiri.', link: 'https://console.cloud.google.com/auth/audience', lt: 'Buka Audience' },
       { t: 'Clients → Create client', d: 'Application type: Web application. Di Authorized redirect URIs, tambahkan URI di bawah ini persis, tanpa spasi atau garis miring tambahan:', link: 'https://console.cloud.google.com/auth/clients', lt: 'Buka Clients', copy: true },
       { t: 'Salin Client ID & Client secret', d: 'Client secret hanya ditampilkan sekali saat dibuat. Langsung salin atau unduh JSON-nya. Kalau terlewat, buat secret baru di halaman client itu.' },
@@ -19,7 +19,8 @@ window.SOCIAL_GUIDES = {
     ],
     limits: [
       'Proyek yang belum lolos audit YouTube API bisa dipaksa mengunggah sebagai privat. Ajukan "YouTube API Services audit" bila video harus langsung publik.',
-      'Kuota default 10.000 unit/hari per proyek, dan satu upload memakan porsi besar, jadi hanya beberapa upload per hari. Lihat di APIs & Services → Quotas, dan ajukan tambahan bila perlu.',
+      'Kuota default per proyek: 100 upload video per hari (jatah terpisah), ditambah 10.000 unit per hari untuk panggilan lain seperti statistik. Kuota direset tengah malam waktu Pasifik. Lihat di APIs & Services → Quotas, dan ajukan tambahan bila perlu.',
+      'Client Google ini khusus untuk kantormu. Ketentuan Google melarang client dibagikan ke pemasang lain atau ditanam di kode open source.',
       'Uji lokal: buka kantor lewat http://localhost:PORT (bukan 127.0.0.1).',
     ],
     sources: [

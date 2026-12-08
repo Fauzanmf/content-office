@@ -452,6 +452,15 @@ async function handle(req, res) {
       appSetup.clearYoutube();
       return send(res, 200, socialInfo());
     }
+    if (p === '/api/social/setup/youtube/reset' && req.method === 'POST') {
+      const r = await appSetup.resetYoutube((platform) => publisher.disconnectAll(platform));
+      return send(res, 200, { ...socialInfo(), disconnected: r.disconnected });
+    }
+    if (p === '/api/social/setup/policy' && req.method === 'PUT') {
+      const b = await readJson(req);
+      appSetup.setPolicyLinks({ privacyUrl: b.privacyUrl, termsUrl: b.termsUrl });
+      return send(res, 200, socialInfo());
+    }
     // rak video: ambil statistik terbaru dari semua kanal sekarang juga
     if (p === '/api/social/stats/refresh' && req.method === 'POST') {
       await publisher.statsTick(true);
