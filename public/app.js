@@ -894,28 +894,28 @@
   // ---------- arsip Telegram ----------
   function archiveInfo(job) {
     const a = job.archive;
-    if (!a) return S.archiveEnabled && job.status === 'done' && job.qc === 'perbaikan' ? el('div', { class: 'muted small', text: '📦 Belum diarsipkan (QC minta perbaikan). Arsipkan manual jika sudah final.' }) : null;
+    if (!a) return S.archiveEnabled && job.status === 'done' && job.qc === 'perbaikan' ? el('div', { class: 'muted small', text: 'Belum diarsipkan karena QC minta perbaikan. Arsipkan manual jika sudah final.' }) : null;
     const label = {
-      queued: '📦 Menunggu giliran diarsipkan ke Telegram…',
-      uploading: `📦 Mengunggah arsip ke Telegram${a.progress ? ` (${a.progress})` : ''}…`,
+      queued: 'Menunggu giliran diarsipkan ke Telegram.',
+      uploading: `Mengunggah arsip ke Telegram${a.progress ? ` (${a.progress})` : ''}.`,
       done: a.pruned
-        ? `📦 Diarsipkan di Telegram (${a.parts} part, ${fmtSize(a.size)}). File kerja ${fmtSize(a.freedBytes || 0)} dihapus dari server; otomatis diambil lagi saat revisi.`
-        : `📦 Diarsipkan di Telegram (${a.parts} part). File kerja sedang ada di server${a.progress ? ` (${a.progress})` : ''}.`,
-      superseded: '📦 Arsip versi lama ada di Telegram; versi revisi akan diarsipkan setelah selesai.',
-      error: `⚠️ Arsip gagal: ${a.error || 'tidak diketahui'} — file kerja tetap aman di server.`,
+        ? `Diarsipkan di Telegram (${a.parts} part, ${fmtSize(a.size)}). File kerja ${fmtSize(a.freedBytes || 0)} dihapus dari server dan otomatis diambil lagi saat revisi.`
+        : `Diarsipkan di Telegram (${a.parts} part). File kerja masih ada di server${a.progress ? ` (${a.progress})` : ''}.`,
+      superseded: 'Arsip versi lama ada di Telegram. Versi revisi diarsipkan setelah selesai.',
+      error: `Arsip gagal: ${a.error || 'tidak diketahui'}. File kerja tetap aman di server.`,
     }[a.status];
     return el('div', { class: `muted small archive ${a.status}` }, [
-      el('span', { text: label || `📦 ${a.status}` }),
-      a.link ? el('a', { href: a.link, target: '_blank', rel: 'noopener', text: ' Buka di Telegram ↗' }) : null,
+      el('span', { text: label || a.status }),
+      a.link ? el('a', { href: a.link, target: '_blank', rel: 'noopener', text: ' Buka di Telegram' }) : null,
     ]);
   }
   function archiveButtons(job) {
     if (!S.archiveEnabled || job.status !== 'done') return [];
     const a = job.archive;
     const post = (action) => () => api(`/api/jobs/${job.id}/${action}`, { method: 'POST', body: {} }).catch((e) => alert(e.message));
-    if (a && a.pruned) return [el('button', { class: 'btn small ghost', text: '📥 Pulihkan file kerja', onclick: post('restore') })];
+    if (a && a.pruned) return [el('button', { class: 'btn small ghost', text: 'Pulihkan file kerja', onclick: post('restore') })];
     if (!a || ['error', 'superseded'].includes(a.status) || (a.status === 'done' && !a.pruned)) {
-      return [el('button', { class: 'btn small ghost', text: a && a.status === 'error' ? '📦 Arsipkan ulang' : '📦 Arsipkan sekarang', onclick: post('archive') })];
+      return [el('button', { class: 'btn small ghost', text: a && a.status === 'error' ? 'Arsipkan ulang' : 'Arsipkan sekarang', onclick: post('archive') })];
     }
     return [];
   }
@@ -2217,7 +2217,7 @@
     e.preventDefault();
     try {
       await api('/api/settings/models', { method: 'PUT', body: { staff: $('modelStaff').value, assistant: $('modelAssistant').value } });
-      $('modelMsg').textContent = '✔ Model disimpan. Berlaku untuk sesi berikutnya.';
+      $('modelMsg').textContent = 'Model disimpan. Berlaku untuk sesi berikutnya.';
     } catch (err) {
       $('modelMsg').textContent = `Gagal: ${err.message}`;
     }
