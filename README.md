@@ -27,25 +27,28 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 8. [Pengaturan `.env`](#8-pengaturan-env)
 9. [Troubleshooting](#9-troubleshooting)
 10. [Struktur kode](#10-struktur-kode)
-11. [Lisensi](#11-lisensi)
+11. [Kontribusi & keamanan](#11-kontribusi--keamanan)
+12. [Lisensi](#12-lisensi)
 
 ---
 
 ## 1. Fitur
 
 - **Divisi niche:** tiap divisi punya ruangan, staf, warna, format (9:16 Shorts / 16:9), durasi, gaya visual, dan catatan gaya kanal sendiri.
-- **👑 Ruang CEO** di tengah gedung:
+- **Ruang CEO** di tengah gedung:
   - **Aturan Do & Don't** untuk semua niche atau satu niche saja. Aturan disertakan ke prompt setiap staf, dan Editor QC memeriksa kepatuhannya (`STATUS: PERLU PERBAIKAN` jika ada yang dilanggar). Salinan aturan yang dipakai tersimpan sebagai `aturan-ceo.md` di setiap folder video. Aturan bisa dijeda tanpa dihapus.
-  - **Kelola niche/divisi** dan kolom kanal YouTube tiap divisi. Views dan likes per video tampil di tab **📤 Sosmed** setelah akun kanal dihubungkan.
+  - **Kelola niche/divisi** dan kolom kanal YouTube tiap divisi. Views dan likes per video tampil di tab **Sosmed** setelah akun kanal dihubungkan.
   - **Identitas perusahaan:** nama, slogan, dan warna yang tampil di papan reklame digital di belakang gedung.
 - **Arahan langsung ke staf.** Klik karakter mana pun:
   - **Arahan untuk satu video** dipakai saat video itu tiba di meja staf tersebut. Kalau tahapnya sudah lewat, pilih **Kerjakan ulang dari tahap ini**. Tahap sesudahnya ikut diperbarui, dan versi lama disimpan di `versi-lama/<waktu>/`.
   - **Arahan tetap** dipakai staf itu untuk semua video baru di divisinya.
-- **🤖 Asisten CEO** (karakter ungu di Ruang CEO): teman diskusi untuk saran apa pun tentang kantor. Ia membaca ringkasan kantor dan berkas video, tetapi berjalan **hanya dengan alat baca** (`--restricted --tools Read,Glob,Grep --strict-mcp-config`), terbatas di folder data, dan tidak bisa mengubah apa pun. Percakapan diingat sampai kamu menekan **Percakapan baru**.
-- **🖥️ Ruang Server:** CPU, RAM, swap, disk, dan load mesin. Beban **kantor** (server, agen Claude, render, ffmpeg) dipisahkan dari **proses lain**, sehingga terlihat apakah kantor mengganggu service lain. Status service systemd lain juga bisa dipantau. Peringatan muncul jika RAM, swap, atau disk hampir penuh, atau CPU penuh terus-menerus.
+- **Asisten CEO** (karakter ungu di Ruang CEO): teman diskusi untuk saran apa pun tentang kantor. Ia membaca ringkasan kantor dan berkas video, tetapi berjalan **hanya dengan alat baca** (`--restricted --tools Read,Glob,Grep --strict-mcp-config`), terbatas di folder data, dan tidak bisa mengubah apa pun. Percakapan diingat sampai kamu menekan **Percakapan baru**.
+- **Ruang Server:** CPU, RAM, swap, disk, dan load mesin. Beban **kantor** (server, agen Claude, render, ffmpeg) dipisahkan dari **proses lain**, sehingga terlihat apakah kantor mengganggu service lain. Status service systemd lain juga bisa dipantau. Peringatan muncul jika RAM, swap, atau disk hampir penuh, atau CPU penuh terus-menerus.
 - **Pemakaian Claude per sesi:** setiap tahap staf dan setiap pertanyaan ke asisten dicatat (token masuk/keluar/cache, langkah, durasi, model, estimasi biaya), lengkap dengan rekap harian dan tanggal berakhirnya login Claude Code.
-- **📤 Agen Sosmed** (fase 1: YouTube): video yang lolos QC masuk meja Manajer Sosmed, menunggu persetujuanmu (atau otomatis), dijadwalkan ke slot jam tayang divisi, lalu diunggah. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **🤝 Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram, Facebook, dan TikTok menyusul.
+- **Agen Sosmed** (fase 1: YouTube): video yang lolos QC masuk meja Manajer Sosmed, menunggu persetujuanmu (atau otomatis), dijadwalkan ke slot jam tayang divisi, lalu diunggah. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram, Facebook, dan TikTok menyusul.
+- **Rak video:** galeri semua video per divisi (tab **Rak**). Satu halaman per video untuk menonton, melihat hasil QC, analitik tiap kanal, menyetujui atau menerbitkan, menambah aturan Do & Don't, meminta QC ulang, dan mengirim revisi. Yang paling sering dipakai (status, publikasi, analitik) selalu terlihat. QC, aturan, revisi, dan berkas ada di bagian yang bisa dilipat.
 - **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
+- **Deploy otomatis dari rilis:** setiap push dan PR dites di GitHub Actions. VPS hanya diperbarui saat kamu membuat tag rilis (`v1.2.3`), lewat SSH, dengan cek kesehatan dan pemulihan otomatis ([langkah 5.8](#58-deploy-otomatis-github-actions)).
 - **Realtime:** perubahan dikirim lewat SSE. Animasi kantor digambar di browser (±30 fps, berhenti saat tab disembunyikan). Membuka atau menutup halaman tidak memengaruhi pekerjaan agen.
 
 ---
@@ -180,6 +183,7 @@ Lalu pasang Lemo-Opuscar persis seperti [langkah 4.3](#43-lemo-opuscar). Di VPS 
 cd ~
 git clone https://github.com/Fauzanmf/content-office.git kantor-digital
 cd ~/kantor-digital
+git checkout "$(git describe --tags --abbrev=0 --match 'v*')"   # pakai rilis terbaru, bukan main
 cp .env.example .env
 sed -i "s/^ACCESS_TOKEN=.*/ACCESS_TOKEN=$(openssl rand -hex 24)/" .env
 grep ACCESS_TOKEN .env      # simpan token ini untuk login
@@ -211,7 +215,11 @@ Setelah HTTPS aktif, isi `COOKIE_SECURE=1` di `.env`, lalu `sudo systemctl resta
 
 ### 5.8 Deploy otomatis (GitHub Actions)
 
-Setiap push ke `main` menjalankan tes (`.github/workflows/ci.yml`), lalu jika lolos, masuk ke VPS lewat SSH, menarik kode, me-restart service, dan memeriksa kesehatannya. Jika service tidak sehat setelah restart, versi sebelumnya dikembalikan otomatis. Skrip menunggu sampai tidak ada video yang dikerjakan (maksimal 10 menit) sebelum restart. Pull request hanya menjalankan tes.
+Repo ini publik, jadi **merge ke `main` tidak langsung men-deploy**. Alurnya:
+
+- Setiap push ke `main` dan setiap pull request hanya menjalankan tes (`.github/workflows/ci.yml`).
+- Deploy berjalan saat kamu mendorong **tag rilis** `v*` yang commit-nya sudah ada di `main`. Workflow masuk ke VPS lewat SSH, memasang tag itu, me-restart service, lalu memeriksa kesehatannya. Jika service tidak sehat, versi sebelumnya dikembalikan otomatis. Skrip menunggu sampai tidak ada video yang dikerjakan (maksimal 10 menit) sebelum restart.
+- Server memasang tag (HEAD terlepas), bukan branch, sehingga kode kontributor yang baru di-merge tidak jalan sebelum kamu merilisnya.
 
 Persiapan sekali saja:
 
@@ -237,18 +245,39 @@ Persiapan sekali saja:
    | `SSH_PORT` | opsional, default 22 |
    | `APP_DIR` | opsional, default `~/kantor-digital` |
 
+5. **Amankan repo** (Settings di GitHub, wajib untuk repo publik):
+
+   | Menu | Atur |
+   |---|---|
+   | Rules → Rulesets → *New branch ruleset* untuk `main` | Require a pull request, Require status checks (`Tes`), Block force pushes, Restrict deletions. Opsional: Require review from Code Owners. Tambahkan *Repository admin* ke **Bypass list** agar kamu tetap bisa push langsung |
+   | Rules → Rulesets → *New tag ruleset* untuk `v*` | Restrict creations, updates, deletions, dengan bypass hanya untuk *Repository admin*. Hanya kamu yang bisa membuat tag rilis, dan tag yang sudah ada tidak bisa dipindah |
+   | Environments → `production` | **Required reviewers**: kamu sendiri (deploy menunggu tombol *Approve*). **Deployment branches and tags** → *Selected* → tambah aturan **tag** `v*` |
+   | Actions → General | *Fork pull request workflows*: **Require approval for all external contributors**. *Workflow permissions*: **Read repository contents** |
+   | Code security | Aktifkan **Private vulnerability reporting** dan **Secret scanning / Push protection** |
+
+   Jangan memakai *self-hosted runner* di repo publik, dan jangan mengganti trigger menjadi `pull_request_target`: keduanya membuka jalan bagi PR dari orang lain untuk menjalankan kode dengan akses ke secret atau mesinmu.
+
 Selama `SSH_HOST`, `SSH_USER`, atau `SSH_KEY` belum diisi, langkah deploy dilewati dan hanya tes yang berjalan. File `.env` dan folder `data/` tidak pernah disentuh deploy.
+
+**Merilis dan rollback:**
+```bash
+# Rilis: dari main yang sudah berisi semua perubahan
+git checkout main && git pull
+git tag -a v1.2.0 -m "v1.2.0" && git push origin v1.2.0
+```
+Rollback ke rilis lama: tab **Actions → CI/CD → Run workflow**, pilih tag lama (misal `v1.1.0`) di *Use workflow from*, lalu jalankan. Workflow menolak tag yang namanya tidak berformat `v1.2.3` atau yang commit-nya tidak ada di `main`.
 
 ---
 
 ## 6. Update
 
+Jika deploy otomatis sudah diatur ([5.8](#58-deploy-otomatis-github-actions)), cukup dorong tag rilis baru (`git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`): skrip menunggu antrean kosong, memasang tag itu, me-restart service, dan memeriksa kesehatannya. Cara manual di bawah tetap bisa dipakai.
+
 Tunggu sampai tidak ada video yang sedang dikerjakan. Restart menghentikan proses Claude dan render yang berjalan, dan tahap itu ditandai gagal (bisa dilanjutkan dengan **Ulangi**).
 
 ```bash
-# VPS
-sudo -u kantor -H bash -c 'cd ~/kantor-digital && git pull'
-sudo systemctl restart kantor-digital
+# VPS: pasang rilis terbaru di main (atau DEPLOY_TAG=v1.2.0 untuk rilis tertentu)
+sudo -u kantor -H bash -c 'cd ~/kantor-digital && bash deploy/deploy.sh'
 sudo journalctl -u kantor-digital -n 20 --no-pager
 
 # Komputer sendiri
@@ -264,12 +293,12 @@ claude plugin marketplace update lemolab && claude plugin update lemo-opuscar@le
 ---
 
 ## 7. Cara pakai
-1. Tab **👑 CEO** → **＋ Divisi baru**. Isi nama, niche, penonton, format, durasi, warna ruang, gaya Lemo-Opuscar (opsional), dan catatan gaya kanal.
-2. Tab **🎬 Perintah** → pilih divisi → isi arahan topik (atau kosongkan) → jumlah video → **Kerjakan**.
+1. Tab **CEO** → **Divisi baru**. Isi nama, niche, penonton, format, durasi, warna ruang, gaya Lemo-Opuscar (opsional), dan catatan gaya kanal.
+2. Tab **Perintah** → pilih divisi → isi arahan topik (atau kosongkan) → jumlah video → **Kerjakan**.
 3. Tonton prosesnya. Klik staf atau berkas untuk membuka detail: tahap, log, file, dan pemutar video. Video yang sudah jadi bisa diputar dan diunduh dari panel.
 4. Saat melihat sesuatu yang boleh/tidak boleh di konten, tambahkan di **CEO → Aturan Do & Don't**. Aturan berlaku mulai tahap berikutnya yang dimulai.
 5. Jika ada tahap yang gagal, klik **Ulangi**. Pekerjaan dilanjutkan dari tahap yang gagal, tanpa mengulang dari awal.
-6. Pantau beban mesin dan biaya di **🖥️ Server**. Tanyakan pendapat ke **🤖 Asisten** (setiap pertanyaan memakai Claude).
+6. Pantau beban mesin dan biaya di **Server**. Tanyakan pendapat ke **Asisten** (setiap pertanyaan memakai Claude).
 
 Semua hasil tersimpan di `data/jobs/<divisi>/<tanggal-id>/`.
 
@@ -279,7 +308,7 @@ Setiap video berstatus **SIAP UPLOAD** dari QC masuk ke meja **Manajer Sosmed** 
 
 **Coba dulu di mode simulasi.** Dengan `npm run demo`, tombol **Hubungkan** memakai akun tiruan dan upload tidak keluar ke mana pun.
 
-**Setup YouTube (sekali saja, untuk semua kanal), langsung dari aplikasi:** klik karakter **🤝 Manager Hubungan Eksternal** di Ruang CEO (atau tab CEO → Hubungan eksternal) → **Mulai setup YouTube**. Tata cara setup awal juga ada di sana. Tidak perlu mengedit `.env`, dan tidak perlu restart.
+**Setup YouTube (sekali saja, untuk semua kanal), langsung dari aplikasi:** klik karakter **Manager Hubungan Eksternal** di Ruang CEO (atau tab CEO → Hubungan eksternal) → **Mulai setup YouTube**. Tata cara setup awal juga ada di sana. Tidak perlu mengedit `.env`, dan tidak perlu restart.
 1. **Alamat kantor:** sudah terisi otomatis dengan alamat yang sedang kamu pakai. Wajib https, kecuali `http://localhost` untuk uji lokal.
 2. **Di Google Cloud Console** (tautan langsung ada di modal):
    - Aktifkan **YouTube Data API v3**.
@@ -297,7 +326,7 @@ Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE
 
 **Uji di komputer sendiri tanpa domain/HTTPS:** buka kantor lewat `http://localhost:8787`, bukan `127.0.0.1`, lalu lakukan setup seperti di atas. Cookie login terikat ke nama host.
 
-**Hubungkan dan atur tiap divisi:** buka tab **📤 Sosmed**, pilih divisi, buka **Akun & Pengaturan**, klik **🔗 Hubungkan** di kartu YouTube, lalu login dengan akun kanal divisi itu. Setelah itu atur:
+**Hubungkan dan atur tiap divisi:** buka tab **Sosmed**, pilih divisi, buka **Akun & Pengaturan**, klik **Hubungkan** di kartu YouTube, lalu login dengan akun kanal divisi itu. Setelah itu atur:
 - **Platform tujuan.**
 - **Mode keputusan:**
   - *Manual:* kamu menyetujui setiap video.
@@ -308,8 +337,8 @@ Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE
 
 **Sehari-hari:**
 - **Antrean:** setujui, tolak, atau jadwalkan ulang video, lihat yang gagal, dan pantau kalender 7 hari.
-- **🗂️ Rak video:** galeri semua video yang pernah dibuat divisi itu (klik rak di ruangan divisi atau tab **Rak**). Di sana kamu bisa menonton, melihat hasil QC, analitik tiap kanal tempat video tayang, menambah aturan Do & Don't, meminta QC ulang atau revisi, dan menyetujui/menerbitkan, tanpa membuka menu Kerja.
-- **CEO → 🛑 Jeda semua:** menghentikan upload baru di semua divisi dalam ±30 detik. Upload yang sedang berjalan dibiarkan selesai.
+- **Rak video:** galeri semua video yang pernah dibuat divisi itu (klik rak di ruangan divisi atau tab **Rak**). Di sana kamu bisa menonton, melihat hasil QC, analitik tiap kanal tempat video tayang, menambah aturan Do & Don't, meminta QC ulang atau revisi, dan menyetujui/menerbitkan, tanpa membuka menu Kerja.
+- **CEO → Jeda semua:** menghentikan upload baru di semua divisi dalam ±30 detik. Upload yang sedang berjalan dibiarkan selesai.
 - Jika upload gagal, sistem mencoba ulang otomatis setelah 1 menit, 5 menit, 30 menit, 2 jam, lalu 6 jam. Jika token akun ditolak, video ditahan dan kartu akun meminta **Hubungkan ulang**. Restart server tidak membuat video terunggah dua kali.
 
 **Penting sebelum dipakai sungguhan:**
@@ -377,11 +406,21 @@ Pekerjaan yang belum kebagian giliran ditandai ⏳. Pantau tab **Server**: kalau
 | Mesin terasa berat atau service lain melambat | Lihat tab **Server**. Turunkan `HEAVY_CONCURRENCY`/`MAX_TOTAL_CONCURRENCY`, atau tambah swap |
 | Tidak bisa login lewat HTTP biasa | `COOKIE_SECURE=1` hanya untuk HTTPS. Isi `0` jika belum memakai HTTPS |
 | "Terlalu banyak percobaan. Tunggu 15 menit." | Terlalu banyak login gagal dari alamat yang sama. Tunggu 15 menit |
-| Tombol **🔗 Hubungkan** belum muncul | Selesaikan dulu setup YouTube di **🤝 Manager Hubungan Eksternal** (Ruang CEO) |
+| Tombol **Hubungkan** belum muncul | Selesaikan dulu setup YouTube di **Manager Hubungan Eksternal** (Ruang CEO) |
 | Google menampilkan `redirect_uri_mismatch` | *Authorized redirect URI* di Google Cloud harus persis sama dengan yang tampil di modal Setup YouTube (Manager Hubungan Eksternal) |
 | Kartu akun meminta **Hubungkan ulang** setiap ±7 hari | Aplikasi OAuth masih berstatus *Testing*. Klik **Publish app** di OAuth consent screen |
 | Video terunggah sebagai privat walau diatur publik | Proyek API belum lolos audit YouTube. Ajukan audit, atau ubah visibilitas manual di YouTube Studio |
 | Upload tidak jalan padahal sudah dijadwalkan | Cek tuas **Jeda semua** di CEO dan jeda per divisi. Upload juga menunggu render Studio selesai agar mesin tidak kehabisan RAM |
+| Tab Actions menampilkan "Deploy dilewati" | Secret `SSH_HOST`, `SSH_USER`, atau `SSH_KEY` belum diisi di GitHub (langkah 5.8). Tes tetap berjalan |
+| Deploy gagal: `sudo: a password is required` | Izin restart belum dipasang. Salin `deploy/sudoers-kantor` ke `/etc/sudoers.d/kantor-digital` di VPS (langkah 5.8) |
+| Push ke `main` tidak memperbarui VPS | Memang begitu. Deploy hanya dari tag rilis `v*` (langkah 5.8) |
+| Deploy berhenti di "Waiting for review" | Environment `production` memakai Required reviewers. Buka run di tab Actions → **Review deployments** → Approve |
+| Deploy ditolak: "Branch/tag is not allowed to deploy to production" | Tambahkan aturan **tag** `v*` di Environments → `production` → Deployment branches and tags |
+| Deploy gagal: `ada perubahan lokal` | Ada file yang diubah langsung di VPS. Periksa `git status` di VPS, bereskan, lalu jalankan ulang workflow. Skrip sengaja tidak menimpa |
+| Deploy gagal: `commit tag ... tidak ada di main` | Tag dibuat dari branch lain. Merge ke `main` dulu, hapus tag itu, lalu buat tag baru dari `main` |
+| Deploy gagal: `Nama tag ... tidak valid` | Pakai format `v1.2.3` atau `v1.2.3-rc.1` |
+| Deploy gagal: `Host key verification failed` | Isi secret `SSH_KNOWN_HOSTS` dengan hasil `ssh-keyscan -H IP_VPS`, atau periksa `SSH_PORT` |
+| Deploy berhasil di Actions tapi tampilan lama | Muat ulang paksa browser (Ctrl/Cmd+Shift+R). Jika masih sama, cek `git describe --tags` di VPS dan `journalctl -u kantor-digital -n 40` |
 
 ---
 
@@ -404,13 +443,29 @@ test/                 tes otomatis (npm test)
 public/office.js      renderer kantor isometrik (canvas)
 public/app.js         panel kontrol
 public/guides.js      panduan setup per platform sosmed
-deploy/               contoh systemd & nginx
+deploy/               systemd, nginx, deploy.sh (dipakai CI), sudoers-kantor
+.github/workflows/   ci.yml: tes setiap push/PR, deploy SSH dari tag rilis
+.github/CODEOWNERS    jalur yang wajib di-review pemilik
+CONTRIBUTING.md       cara berkontribusi
+SECURITY.md           cara melaporkan celah keamanan
 ```
+
+**Konvensi tampilan** (`public/`): tanpa emoji atau panah dekoratif di tombol, judul, dan label. Emoji hanya untuk identitas (avatar staf, kanvas kantor). Informasi berupa daftar fakta memakai `kv()`, bagian bergaris memakai `section()`, dan isi sekunder dilipat dengan `details.fold` (beri `data-k` agar status buka/tutup bertahan saat data diperbarui). Satu aksi utama per kartu, aksi merusak memakai `btn quiet danger`, teks panjang dipotong dengan `longText()`.
 
 **Belum termasuk:** upload ke Instagram, Facebook, dan TikTok (fase berikutnya). Angka "≈ $" di panel adalah estimasi dari Claude Code, bukan tagihan.
 
 ---
 
-## 11. Lisensi
+## 11. Kontribusi & keamanan
+
+Kontribusi terbuka untuk semua orang lewat fork dan pull request. Baca [CONTRIBUTING.md](CONTRIBUTING.md) dulu. Singkatnya: `npm test` harus lolos, tanpa dependency npm baru, dan tanpa `.env` atau `data/` di commit.
+
+**Celah keamanan jangan dilaporkan lewat issue publik.** Pakai **Security → Report a vulnerability** di GitHub. Lihat [SECURITY.md](SECURITY.md).
+
+Untuk yang memasang sendiri dari repo ini: pakai tag rilis, bukan `main`, dan baca perubahan di antara dua rilis sebelum memperbarui server (`git log --oneline v1.1.0..v1.2.0`).
+
+---
+
+## 12. Lisensi
 
 [MIT](LICENSE). Lemo-Opuscar dan Claude Code adalah proyek terpisah dengan lisensi dan ketentuannya sendiri.

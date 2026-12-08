@@ -6,7 +6,9 @@
 #   APP_DIR        folder aplikasi           (default: ~/kantor-digital)
 #   SERVICE        nama service systemd      (default: kantor-digital)
 #   PORT           port aplikasi             (default: baca .env, lalu 8787)
-#   EXPECTED_SHA   commit yang memicu deploy (hanya untuk peringatan)
+#   DEPLOY_TAG     tag rilis yang dipasang, misal v1.2.3
+#                  (default: tag terbaru yang ada di main)
+#   EXPECTED_SHA   commit tag menurut GitHub Actions; deploy dibatalkan jika berbeda
 #   IDLE_WAIT      detik maksimal menunggu antrean kosong sebelum restart (default: 600)
 set -euo pipefail
 
@@ -24,13 +26,31 @@ PORT="${PORT:-8787}"
 PREV="$(git rev-parse HEAD)"
 log "versi sekarang: ${PREV:0:7}"
 
-# 1. Tarik kode. --ff-only: gagal (bukan menimpa) jika server punya commit lokal.
-git fetch --prune origin main
-git merge --ff-only origin/main
-NEW="$(git rev-parse HEAD)"
-if [ -n "${EXPECTED_SHA:-}" ] && [ "$NEW" != "$EXPECTED_SHA" ]; then
-  log "catatan: server di ${NEW:0:7}, workflow memicu ${EXPECTED_SHA:0:7} (ada commit lebih baru di main)"
+# 1. Ambil tag rilis. Server memasang tag (HEAD terlepas), bukan branch main,
+#    jadi kode yang baru di-merge tidak jalan sebelum kamu membuat rilis.
+git fetch --prune --force --tags origin main
+if [ -z "${DEPLOY_TAG:-}" ]; then
+  DEPLOY_TAG="$(git describe --tags --abbrev=0 --match 'v*' origin/main 2>/dev/null || true)"
+  [ -n "$DEPLOY_TAG" ] || { log "belum ada tag rilis v* di main"; exit 1; }
 fi
+if ! printf '%s' "$DEPLOY_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+  log "nama tag tidak valid: $DEPLOY_TAG"; exit 1
+fi
+NEW="$(git rev-parse --verify --quiet "refs/tags/${DEPLOY_TAG}^{commit}" || true)"
+[ -n "$NEW" ] || { log "tag $DEPLOY_TAG tidak ditemukan di origin"; exit 1; }
+if [ -n "${EXPECTED_SHA:-}" ] && [ "$NEW" != "$EXPECTED_SHA" ]; then
+  log "tag $DEPLOY_TAG menunjuk ${NEW:0:7}, padahal workflow memicu ${EXPECTED_SHA:0:7}. Dibatalkan"
+  exit 1
+fi
+if ! git merge-base --is-ancestor "$NEW" origin/main; then
+  log "commit tag $DEPLOY_TAG tidak ada di main. Dibatalkan"; exit 1
+fi
+# Gagal (bukan menimpa) jika ada perubahan lokal yang belum di-commit di server.
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  log "ada perubahan lokal di $APP_DIR (lihat git status). Dibatalkan"; exit 1
+fi
+git checkout --quiet --detach "$NEW"
+log "memasang $DEPLOY_TAG (${NEW:0:7})"
 if [ "$PREV" = "$NEW" ]; then
   log "tidak ada perubahan kode, tetap memverifikasi service"
 fi
@@ -69,12 +89,12 @@ healthy() {
 log "restart service ${SERVICE}"
 sudo -n systemctl restart "$SERVICE"
 if healthy; then
-  log "sehat. terpasang: ${NEW:0:7}"
+  log "sehat. terpasang: $DEPLOY_TAG (${NEW:0:7})"
   exit 0
 fi
 
 log "GAGAL sehat setelah restart, mengembalikan ke ${PREV:0:7}"
-git reset --hard "$PREV"
+git checkout --quiet --detach "$PREV"
 sudo -n systemctl restart "$SERVICE"
 if healthy; then log "versi lama pulih"; else log "versi lama juga tidak sehat, periksa: journalctl -u ${SERVICE} -n 80"; fi
 exit 1
