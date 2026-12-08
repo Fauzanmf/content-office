@@ -10,6 +10,7 @@
 #                  (default: tag terbaru yang ada di main)
 #   EXPECTED_SHA   commit tag menurut GitHub Actions; deploy dibatalkan jika berbeda
 #   IDLE_WAIT      detik maksimal menunggu antrean kosong sebelum restart (default: 600)
+#   NODE_BIN       node yang dipakai (default: node dari ExecStart service, lalu PATH)
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-}"
@@ -23,8 +24,39 @@ cd "$APP_DIR"
 PORT="${PORT:-$(grep -E '^PORT=' .env 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '"' || true)}"
 PORT="${PORT:-8787}"
 
+# Pakai node yang SAMA dengan service. Sesi SSH non-interaktif bisa menemukan
+# node lain (lebih lama) di PATH daripada yang dipakai systemd.
+resolve_node() {
+  if [ -n "${NODE_BIN:-}" ]; then printf '%s' "$NODE_BIN"; return; fi
+  local p
+  p="$(systemctl show -p ExecStart --value "$SERVICE" 2>/dev/null | sed -n 's/^{ path=\([^ ;]*\).*/\1/p' | head -1)"
+  case "$(basename "${p:-x}")" in
+    node|nodejs) if [ -x "$p" ]; then printf '%s' "$p"; return; fi ;;
+  esac
+  command -v node || true
+}
+NODE="$(resolve_node)"
+[ -n "$NODE" ] && [ -x "$NODE" ] || { log "node tidak ditemukan. Isi NODE_BIN atau periksa ExecStart service"; exit 1; }
+if ! "$NODE" -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)'; then
+  log "node di $NODE versinya $("$NODE" -v), butuh 20+. Isi NODE_BIN atau perbarui node"; exit 1
+fi
+export PATH="$(dirname "$NODE"):$PATH"
+log "node: $NODE ($("$NODE" -v))"
+
 PREV="$(git rev-parse HEAD)"
 log "versi sekarang: ${PREV:0:7}"
+
+# Jika gagal setelah checkout tapi sebelum restart, kembalikan berkas ke versi
+# yang sedang berjalan supaya isi folder tetap sama dengan proses yang hidup.
+RESTARTED=0
+restore_on_fail() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ "$RESTARTED" -eq 0 ] && [ "$(git rev-parse HEAD 2>/dev/null)" != "$PREV" ]; then
+    log "gagal sebelum restart, berkas dikembalikan ke ${PREV:0:7}"
+    git checkout --quiet --detach "$PREV" || true
+  fi
+}
+trap restore_on_fail EXIT
 
 # 1. Ambil tag rilis. Server memasang tag (HEAD terlepas), bukan branch main,
 #    jadi kode yang baru di-merge tidak jalan sebelum kamu membuat rilis.
@@ -56,16 +88,16 @@ if [ "$PREV" = "$NEW" ]; then
 fi
 
 # 2. Dependensi (hanya jika package.json mendeklarasikannya).
-if node -e "process.exit(Object.keys(require('./package.json').dependencies||{}).length?0:1)"; then
+if "$NODE" -e "process.exit(Object.keys(require('./package.json').dependencies||{}).length?0:1)"; then
   log "memasang dependensi"
   npm install --omit=dev --no-audit --no-fund
 fi
-node --check server.js
+(shopt -s nullglob; for f in server.js lib/*.js lib/social/*.js; do "$NODE" --check "$f"; done)
 
 # 3. Tunggu antrean kosong supaya render yang sedang berjalan tidak terpotong.
 busy() {
   [ -f data/state.json ] || return 1
-  node -e "
+  "$NODE" -e "
     const s = JSON.parse(require('fs').readFileSync('data/state.json', 'utf8'));
     process.exit((s.jobs || []).some((j) => ['running', 'queued'].includes(j.status)) ? 0 : 1);
   " 2>/dev/null
@@ -87,6 +119,7 @@ healthy() {
   return 1
 }
 log "restart service ${SERVICE}"
+RESTARTED=1
 sudo -n systemctl restart "$SERVICE"
 if healthy; then
   log "sehat. terpasang: $DEPLOY_TAG (${NEW:0:7})"

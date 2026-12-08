@@ -419,6 +419,7 @@ Pekerjaan yang belum kebagian giliran ditandai ⏳. Pantau tab **Server**: kalau
 | Deploy gagal: `ada perubahan lokal` | Ada file yang diubah langsung di VPS. Periksa `git status` di VPS, bereskan, lalu jalankan ulang workflow. Skrip sengaja tidak menimpa |
 | Deploy gagal: `commit tag ... tidak ada di main` | Tag dibuat dari branch lain. Merge ke `main` dulu, hapus tag itu, lalu buat tag baru dari `main` |
 | Deploy gagal: `Nama tag ... tidak valid` | Pakai format `v1.2.3` atau `v1.2.3-rc.1` |
+| Deploy gagal: `SyntaxError: Unexpected token '?'` atau `butuh 20+` | Sesi SSH menemukan Node lama. Skrip memakai node dari `ExecStart` service; jika masih salah, cek `which -a node` di VPS, hapus Node lama, atau isi `NODE_BIN` di `deploy.sh` |
 | Deploy gagal: `Host key verification failed` | Isi secret `SSH_KNOWN_HOSTS` dengan hasil `ssh-keyscan -H IP_VPS`, atau periksa `SSH_PORT` |
 | Deploy berhasil di Actions tapi tampilan lama | Muat ulang paksa browser (Ctrl/Cmd+Shift+R). Jika masih sama, cek `git describe --tags` di VPS dan `journalctl -u kantor-digital -n 40` |
 
