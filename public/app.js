@@ -142,6 +142,8 @@
         S.rules = st.rules || [];
         S.jobs = new Map(st.jobs.map((j) => [j.id, j]));
         S.settings = st.settings;
+        S.modelChoices = st.modelChoices || [];
+        S.defaultModels = st.defaultModels || {};
         S.usage = st.usage;
         S.sessions = st.sessions || [];
         S.monitor = st.monitor;
@@ -792,7 +794,30 @@
       $('coTagline').value = co.tagline || '';
       $('coColor').value = co.color || '#22d3ee';
     }
+    renderModels(fillForm);
   }
+  function renderModels(fillForm) {
+    const models = (S.settings && S.settings.models) || {};
+    for (const [id, key] of [['modelStaff', 'staff'], ['modelAssistant', 'assistant']]) {
+      const sel = $(id);
+      if (!fillForm && document.activeElement === sel) continue;
+      const def = (S.defaultModels || {})[key];
+      sel.replaceChildren(
+        el('option', { value: '', text: `Default (.env${def ? `: ${def}` : ''})` }),
+        ...(S.modelChoices || []).map((m) => el('option', { value: m, text: m })),
+      );
+      sel.value = models[key] || '';
+    }
+  }
+  $('modelForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/settings/models', { method: 'PUT', body: { staff: $('modelStaff').value, assistant: $('modelAssistant').value } });
+      $('modelMsg').textContent = '✔ Model disimpan. Berlaku untuk sesi berikutnya.';
+    } catch (err) {
+      $('modelMsg').textContent = `Gagal: ${err.message}`;
+    }
+  };
   $('companyForm').onsubmit = async (e) => {
     e.preventDefault();
     try {

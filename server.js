@@ -164,6 +164,8 @@ function snapshot() {
     rules: store.data.rules,
     jobs: store.data.jobs.map((j) => publicJob(j)),
     settings: store.data.settings,
+    modelChoices: cfg.modelChoices,
+    defaultModels: { staff: cfg.claudeModel, assistant: cfg.assistantModel || cfg.claudeModel },
     usage: usageSummary(),
     sessions: store.data.sessions.slice(-100),
     monitor: monitor.latest,
@@ -188,6 +190,15 @@ function cleanSettings(b) {
       color: /^#[0-9a-f]{6}$/i.test(c.color || '') ? c.color : '#22d3ee',
     },
   };
+}
+function cleanModels(b) {
+  const out = {};
+  for (const k of ['staff', 'assistant']) {
+    const v = String((b && b[k]) ?? '');
+    if (v && !cfg.modelChoices.includes(v)) throw Object.assign(new Error(`Model tidak dikenal: ${v.slice(0, 60)}`), { status: 400 });
+    out[k] = v;
+  }
+  return out;
 }
 
 // ---------- SSE ----------
@@ -319,7 +330,15 @@ async function handle(req, res) {
 
     // identitas perusahaan (papan reklame)
     if (p === '/api/settings' && req.method === 'PUT') {
-      store.data.settings = cleanSettings(await readJson(req));
+      store.data.settings = { ...store.data.settings, ...cleanSettings(await readJson(req)) };
+      store.save();
+      broadcast({ type: 'settings', settings: store.data.settings });
+      return send(res, 200, store.data.settings);
+    }
+
+    // model Claude (berlaku untuk sesi berikutnya)
+    if (p === '/api/settings/models' && req.method === 'PUT') {
+      store.data.settings = { ...store.data.settings, models: cleanModels(await readJson(req)) };
       store.save();
       broadcast({ type: 'settings', settings: store.data.settings });
       return send(res, 200, store.data.settings);
