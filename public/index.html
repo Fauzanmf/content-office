@@ -10,7 +10,7 @@
 <body>
   <div id="login" class="overlay hidden">
     <form id="loginForm" class="card login">
-      <div class="logo">🏢</div>
+      <div class="logo-mark" aria-hidden="true">KD</div>
       <h1>Kantor Digital</h1>
       <p class="muted">Masukkan token akses (ACCESS_TOKEN di server).</p>
       <input id="tokenInput" type="password" autocomplete="current-password" placeholder="Token akses" required />
@@ -20,31 +20,43 @@
   </div>
 
   <header class="topbar">
-    <div class="brand">🏢 <span id="brandName">Kantor Digital</span></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">KD</span> <span id="brandName">Kantor Digital</span></div>
     <span id="modeBadge" class="badge">…</span>
     <div id="stats" class="stats"></div>
     <div class="spacer"></div>
-    <button id="fitBtn" class="btn ghost small" title="Tampilkan semua ruang">⤢ Pas</button>
+    <button id="fitBtn" class="btn ghost small" title="Tampilkan semua ruang">Pas layar</button>
     <button id="logoutBtn" class="btn ghost small" title="Keluar">Keluar</button>
   </header>
 
   <main class="layout">
+    <nav class="sidebar" aria-label="Menu">
+      <button class="tab" data-tab="command" title="Perintah kerja baru"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4l14 8-14 8z"/></svg><span>Perintah</span></button>
+      <button class="tab" data-tab="jobs" title="Daftar pekerjaan"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg><span>Kerja</span></button>
+      <button class="tab" data-tab="social" title="Manajer Sosmed"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l16-8-6 16-3-7z"/></svg><span>Sosmed</span><b id="socialDot" class="tab-dot hidden"></b></button>
+      <button class="tab" data-tab="shelf" title="Rak video: semua video yang sudah dibuat"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 12h18M10 7.5l3 1.5-3 1.5zM10 15.5l3 1.5-3 1.5z"/></svg><span>Rak</span></button>
+      <hr class="nav-sep" />
+      <button class="tab" data-tab="assistant" title="Asisten CEO"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5h14v10H9l-4 4z"/></svg><span>Asisten</span></button>
+      <hr class="nav-sep" />
+      <button class="tab" data-tab="server" title="Ruang Server"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1"/><rect x="4" y="14" width="16" height="6" rx="1"/><path d="M8 7h.01M8 17h.01"/></svg><span>Server</span><b id="serverDot" class="tab-dot hidden"></b></button>
+      <button class="tab" data-tab="ceo" title="Ruang CEO: aturan, divisi, identitas"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="8" width="16" height="12" rx="1"/><path d="M9 8V5h6v3M4 13h16"/></svg><span>CEO</span></button>
+    </nav>
+
     <section class="stage">
       <canvas id="office" aria-label="Tampilan kantor digital isometrik"></canvas>
-      <div class="hint">Seret untuk geser · scroll/cubit untuk zoom · klik karakter untuk memberi arahan · klik asisten untuk diskusi · klik papan reklame untuk mengganti nama</div>
+      <div class="hint">Klik karakter, rak, atau ruangan untuk membuka detail · seret untuk geser · scroll/cubit untuk zoom</div>
       <div id="banner" class="banner hidden"></div>
     </section>
+  </main>
 
-    <aside class="panel">
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="command">🎬 Perintah</button>
-        <button class="tab" data-tab="jobs">📋 Kerja</button>
-        <button class="tab" data-tab="ceo">👑 CEO</button>
-        <button class="tab" data-tab="assistant">🤖 Asisten</button>
-        <button class="tab" data-tab="server">🖥️ Server<span id="serverDot" class="tab-dot hidden"></span></button>
-      </nav>
+  <div id="modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <b id="modalTitle"></b>
+        <button id="modalClose" class="btn ghost small" type="button" aria-label="Tutup">✕</button>
+      </div>
+      <div class="modal-body">
 
-      <div class="tabpane" id="tab-command">
+      <div class="tabpane hidden" id="tab-command">
         <form id="commandForm" class="form">
           <label>Divisi
             <select id="cmdDivision" required></select>
@@ -55,16 +67,16 @@
           <label>Jumlah video
             <input id="cmdCount" type="number" min="1" max="10" value="1" />
           </label>
-          <button class="btn primary" type="submit">▶ Kerjakan</button>
+          <button class="btn primary" type="submit">Kerjakan</button>
           <p id="cmdMsg" class="muted small"></p>
         </form>
         <div class="explain">
           <h3>Alur kerja tiap divisi</h3>
           <ol>
-            <li><b>💡 Brainstorm</b> — Ideator memilih ide terbaik → <code>01-ide.md</code></li>
-            <li><b>✍️ Script</b> — Penulis menyusun naskah per adegan → <code>02-script.md</code></li>
-            <li><b>🎬 Studio</b> — Sutradara membuat & merender film dengan Lemo-Opuscar → <code>final.mp4</code></li>
-            <li><b>✅ QC</b> — Editor memeriksa video & menulis judul, deskripsi, tag → <code>04-publikasi.md</code></li>
+            <li><b>Brainstorm</b> — Ideator memilih ide terbaik → <code>01-ide.md</code></li>
+            <li><b>Script</b> — Penulis menyusun naskah per adegan → <code>02-script.md</code></li>
+            <li><b>Studio</b> — Sutradara membuat & merender film dengan Lemo-Opuscar → <code>final.mp4</code></li>
+            <li><b>QC</b> — Editor memeriksa video & menulis judul, deskripsi, tag → <code>04-publikasi.md</code></li>
           </ol>
           <p id="limitsInfo" class="muted small"></p>
         </div>
@@ -75,7 +87,7 @@
         <div id="staffStatus" class="activity"></div>
 
         <section class="ceo-section">
-          <h3>📨 Arahan untuk satu video</h3>
+          <h3>Arahan untuk satu video</h3>
           <label>Video
             <select id="staffJob"></select>
           </label>
@@ -83,14 +95,14 @@
           <div id="staffDirectives" class="list"></div>
           <textarea id="staffText" rows="3" maxlength="1500" placeholder="Contoh: Hook-nya pakai pertanyaan yang lebih mengejutkan. / Ganti gaya visual jadi lebih cerah."></textarea>
           <div class="row end">
-            <button id="staffSend" class="btn small">📨 Titipkan arahan</button>
-            <button id="staffRedo" class="btn small primary">🔁 Kerjakan ulang dari tahap ini</button>
+            <button id="staffSend" class="btn small">Titipkan arahan</button>
+            <button id="staffRedo" class="btn small primary">Kerjakan ulang dari tahap ini</button>
           </div>
           <p id="staffMsg" class="muted small"></p>
         </section>
 
         <section class="ceo-section">
-          <h3 id="staffNoteTitle">📌 Arahan tetap</h3>
+          <h3 id="staffNoteTitle">Arahan tetap</h3>
           <p class="muted small">Selalu dipakai staf ini untuk semua video baru di divisi ini, sampai kamu mengubah atau mengosongkannya.</p>
           <textarea id="staffNote" rows="3" maxlength="1500" placeholder="Contoh: Selalu siapkan 3 opsi hook dan pilih yang paling kuat."></textarea>
           <div class="row end"><button id="staffNoteSave" class="btn small primary">Simpan arahan tetap</button></div>
@@ -100,7 +112,7 @@
 
       <div class="tabpane hidden" id="tab-assistant">
         <div class="staff-head">
-          <div class="staff-avatar" style="background:#7c3aed33;border:2px solid #7c3aed">🤖</div>
+          <div class="staff-avatar" style="background:#7c3aed33;border:2px solid #7c3aed" aria-hidden="true">AI</div>
           <div>
             <h3>Asisten CEO</h3>
             <div class="muted small">Teman diskusi untuk saran apa pun tentang kantor. Ia bisa membaca keadaan kantor dan berkas video, tapi tidak bisa mengubah apa pun.</div>
@@ -111,11 +123,44 @@
         <form id="chatForm" class="form">
           <textarea id="chatInput" rows="3" maxlength="4000" placeholder="Tanyakan apa saja… (Enter untuk kirim, Shift+Enter untuk baris baru)"></textarea>
           <div class="row end">
-            <button type="button" id="chatReset" class="btn small ghost" title="Mulai percakapan baru">🧹 Percakapan baru</button>
-            <button type="button" id="chatStop" class="btn small danger hidden">■ Hentikan</button>
-            <button type="submit" id="chatSend" class="btn small primary">Kirim ➤</button>
+            <button type="button" id="chatReset" class="btn small ghost" title="Mulai percakapan baru">Percakapan baru</button>
+            <button type="button" id="chatStop" class="btn small danger hidden">Hentikan</button>
+            <button type="submit" id="chatSend" class="btn small primary">Kirim</button>
           </div>
         </form>
+      </div>
+
+      <div class="tabpane hidden" id="tab-social">
+        <div class="row">
+          <select id="socDivision" aria-label="Divisi"></select>
+        </div>
+        <div id="socHead" class="soc-head"></div>
+        <div class="seg" id="socNav" role="tablist">
+          <button type="button" data-v="queue">Antrean</button>
+          <button type="button" data-v="settings">Akun &amp; Pengaturan</button>
+        </div>
+        <p id="socMsg" class="muted small"></p>
+        <div id="socBody"></div>
+      </div>
+
+      <div class="tabpane hidden" id="tab-shelf">
+        <div class="row">
+          <select id="shelfDivision" aria-label="Divisi"></select>
+        </div>
+        <p id="shelfMsg" class="muted small" role="status"></p>
+        <div id="shelfBody"></div>
+      </div>
+
+      <div class="tabpane hidden" id="tab-external">
+        <div class="staff-head">
+          <div class="staff-avatar" style="background:#0e749033;border:2px solid #0e7490" aria-hidden="true">ER</div>
+          <div>
+            <h3>Manager Hubungan Eksternal</h3>
+            <div class="muted small">Menyiapkan koneksi kantor ke platform luar (aplikasi Google/Meta/TikTok, alamat kantor, kunci enkripsi). Cukup sekali untuk semua divisi. Setelah siap, Manajer Sosmed tiap divisi tinggal menghubungkan akunnya.</div>
+          </div>
+        </div>
+        <p id="extMsg" class="muted small" role="status"></p>
+        <div id="extBody"></div>
       </div>
 
       <div class="tabpane hidden" id="tab-server">
@@ -123,8 +168,18 @@
       </div>
 
       <div class="tabpane hidden" id="tab-ceo">
+        <section class="ceo-section" id="externalCeo">
+          <h3>Hubungan eksternal</h3>
+          <div id="externalSummary"></div>
+        </section>
+
+        <section class="ceo-section" id="socialCeo">
+          <h3>Sosmed semua divisi</h3>
+          <div id="socialSummary"></div>
+        </section>
+
         <section class="ceo-section" id="companySection">
-          <h3>🏢 Identitas perusahaan</h3>
+          <h3>Identitas perusahaan</h3>
           <p class="muted small">Tampil di papan reklame digital di belakang gedung dan di bilah atas.</p>
           <form id="companyForm" class="form">
             <label>Nama perusahaan <input id="coName" maxlength="40" required placeholder="Misal: Studio Animasi Nusantara" /></label>
@@ -152,23 +207,24 @@
 
         <section class="ceo-section">
           <h3>📌 Aturan Do &amp; Don't</h3>
+          <h3>Aturan Do &amp; Don't</h3>
           <p class="muted small">Selalu disertakan ke setiap staf (Ideator, Penulis, Sutradara, Editor). Editor QC juga memeriksa kepatuhannya. Perubahan berlaku untuk tahap berikutnya yang dimulai.</p>
           <form id="ruleForm" class="form">
             <div class="row">
-              <select id="ruleType"><option value="do">✅ Lakukan</option><option value="dont">⛔ Jangan</option></select>
+              <select id="ruleType"><option value="do">Lakukan</option><option value="dont">Jangan</option></select>
               <select id="ruleScope"></select>
             </div>
             <textarea id="ruleText" rows="2" maxlength="500" required placeholder="Contoh: Jangan menampilkan darah atau kekerasan. / Selalu sebut sumber fakta di deskripsi."></textarea>
-            <div class="row end"><button class="btn primary small" type="submit">＋ Tambah aturan</button></div>
+            <div class="row end"><button class="btn primary small" type="submit">Tambah aturan</button></div>
             <p id="ruleMsg" class="error"></p>
           </form>
           <div id="ruleList" class="list"></div>
         </section>
 
         <section class="ceo-section">
-          <h3>🏷️ Niche / Divisi</h3>
+          <h3>Niche / Divisi</h3>
           <div id="divisionList" class="list"></div>
-        <button id="newDivisionBtn" class="btn">＋ Divisi baru</button>
+        <button id="newDivisionBtn" class="btn">Divisi baru</button>
         <form id="divisionForm" class="form hidden">
           <h3 id="divisionFormTitle">Divisi baru</h3>
           <input type="hidden" id="divId" />
@@ -185,7 +241,7 @@
             <label>Durasi (detik) <input id="divDuration" type="number" min="10" max="600" value="45" /></label>
             <label>Warna ruang <input id="divColor" type="color" value="#6366f1" /></label>
           </div>
-          <label>Kanal YouTube <span class="muted">(opsional, untuk analitik nanti)</span> <input id="divChannel" maxlength="200" placeholder="@namakanal atau URL kanal" /></label>
+          <label>Kanal YouTube <span class="muted">(opsional)</span> <input id="divChannel" maxlength="200" placeholder="@namakanal atau URL kanal" /></label>
           <label>Gaya Lemo-Opuscar <span class="muted">(opsional)</span> <input id="divStyle" maxlength="200" placeholder="Kosongkan agar Sutradara memilih" /></label>
           <label>Catatan gaya kanal <span class="muted">(opsional)</span> <textarea id="divNotes" rows="2" maxlength="800" placeholder="Nada bicara, larangan, ciri khas, dsb."></textarea></label>
           <div class="row end">
@@ -196,10 +252,6 @@
         </form>
         </section>
 
-        <section class="ceo-section">
-          <h3>📊 Analitik kanal YouTube</h3>
-          <div class="explain small">Belum terhubung. Isi kolom <b>Kanal YouTube</b> di tiap divisi sekarang. Nanti ruang ini bisa disambungkan ke YouTube Data/Analytics API untuk memantau views, retensi, dan performa tiap video per niche.</div>
-        </section>
       </div>
 
       <div class="tabpane hidden" id="tab-jobs">
@@ -215,16 +267,25 @@
         <div id="jobList" class="list"></div>
         <div id="jobDetail" class="hidden"></div>
       </div>
-    </aside>
-  </main>
+      </div>
+    </div>
+  </div>
+
+  <div id="dialog" class="overlay hidden">
+    <div class="card dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <div class="viewer-head"><b id="dialogTitle"></b><button id="dialogClose" class="btn ghost small" type="button" aria-label="Tutup">✕</button></div>
+      <div id="dialogBody" class="dialog-body"></div>
+    </div>
+  </div>
 
   <div id="viewer" class="overlay hidden">
     <div class="card viewer">
-      <div class="viewer-head"><b id="viewerTitle"></b><button id="viewerClose" class="btn ghost small">Tutup ✕</button></div>
+      <div class="viewer-head"><b id="viewerTitle"></b><button id="viewerClose" class="btn ghost small">Tutup</button></div>
       <pre id="viewerBody"></pre>
     </div>
   </div>
 
+  <script src="guides.js"></script>
   <script src="office.js"></script>
   <script src="app.js"></script>
 </body>

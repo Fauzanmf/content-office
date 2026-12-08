@@ -1,0 +1,7 @@
+# Izinkan user deploy me-restart service kantor tanpa password (dan hanya itu).
+# Pasang di VPS:
+#   sudo cp deploy/sudoers-kantor /etc/sudoers.d/kantor-digital
+#   sudo chmod 440 /etc/sudoers.d/kantor-digital
+#   sudo visudo -c
+# Ganti "kantor" jika user deploy-nya berbeda.
+kantor ALL=(root) NOPASSWD: /usr/bin/systemctl restart kantor-digital, /usr/bin/systemctl restart kantor-digital.service
