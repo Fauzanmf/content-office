@@ -163,12 +163,10 @@ function serveFile(req, res, file, extraHeaders = {}) {
 
 // ---------- data publik ----------
 function publicJob(job, full = false) {
-  const { dir, cancelRequested, archive, ...rest } = job;
+  const { dir, cancelRequested, archive, publish, ...rest } = job;
   // Ringkasan arsip untuk UI (tanpa daftar file_id Telegram).
   const a = archive && { status: archive.status, error: archive.error, progress: archive.progress, pruned: !!archive.pruned, size: archive.size, freedBytes: archive.freedBytes, parts: (archive.parts || []).length, link: archive.link, at: archive.at };
-  return { ...rest, archive: a || null, log: full ? job.log : (job.log || []).slice(-40) };
-  const { dir, cancelRequested, publish, ...rest } = job;
-  return { ...rest, publish: publicPublish(publish), log: full ? job.log : (job.log || []).slice(-40) };
+  return { ...rest, archive: a || null, publish: publicPublish(publish), log: full ? job.log : (job.log || []).slice(-40) };
 }
 function socialInfo() {
   return {

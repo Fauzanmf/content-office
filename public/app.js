@@ -830,11 +830,10 @@
           } })
         : null,
       ...archiveButtons(job),
-      !['queued', 'running', 'restoring'].includes(job.status)
       job.publish ? el('span', { class: `pill ${PUB_PILL[job.publish.status] || ''}`, text: PUB_LABEL[job.publish.status] || job.publish.status }) : null,
       job.publish ? el('button', { class: 'btn small ghost', text: 'Buka di Sosmed', onclick: () => openSocial(job.divisionId, { jobId: job.id }) }) : null,
       job.status === 'done' || hasVideo(job) ? el('button', { class: 'btn small ghost', text: 'Rak video', onclick: () => openShelf(job.divisionId, job.id) }) : null,
-      !running
+      !running && job.status !== 'restoring'
         ? el('button', {
             class: 'btn small quiet danger push',
             text: 'Hapus dari daftar',
@@ -872,9 +871,6 @@
           el('h3', { class: 'item-title', style: 'white-space:normal', text: job.title || job.topic || 'Ide baru (sedang dipikirkan)' }),
           el('span', { class: `pill ${job.status}`, text: STATUS_LABEL[job.status] || job.status }),
         ]),
-        el('div', { class: 'muted small', text: `${d?.name || 'Divisi terhapus'} · dibuat ${fmtTime(job.createdAt)}${job.topic ? ` · arahan: ${job.topic}` : ''}${job.costUsd ? ` · ≈ $${job.costUsd.toFixed(2)}` : ''}` }),
-        job.qc ? el('div', { class: `pill ${job.qc === 'siap' ? 'done' : 'error'}`, style: 'align-self:flex-start', text: job.qc === 'siap' ? 'QC: siap diunggah' : 'QC: perlu perbaikan' }) : null,
-        el('div', { class: 'activity', text: job.error ? `❗ ${job.error}` : job.activity || '' }),
         archiveInfo(job),
         kv([
           ['Divisi', d?.name || 'Divisi terhapus'],
