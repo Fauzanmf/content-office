@@ -48,6 +48,7 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 - **Agen Sosmed** (fase 1: YouTube): video yang lolos QC masuk meja Manajer Sosmed, menunggu persetujuanmu (atau otomatis), dijadwalkan ke slot jam tayang divisi, lalu diunggah. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram, Facebook, dan TikTok menyusul.
 - **Rak video:** galeri semua video per divisi (tab **Rak**). Satu halaman per video untuk menonton, melihat hasil QC, analitik tiap kanal, menyetujui atau menerbitkan, menambah aturan Do & Don't, meminta QC ulang, dan mengirim revisi. Yang paling sering dipakai (status, publikasi, analitik) selalu terlihat. QC, aturan, revisi, dan berkas ada di bagian yang bisa dilipat.
 - **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
+- **📦 Arsip Telegram (opsional):** file kerja video yang sudah selesai dikompres, dikirim ke channel Telegram private, lalu dihapus dari disk server (`final.mp4` dan berkas `.md` tetap disimpan). Saat video direvisi, file kerja otomatis diambil lagi dari arsip dan dicek checksum-nya. Indeks arsip di-pin di channel, dan `state.json` dicadangkan ke sana setiap hari. Tahap render juga ditunda jika sisa disk kurang dari `MIN_FREE_DISK_GB`. Lihat [Arsip Telegram](#arsip-telegram).
 - **Deploy otomatis dari rilis:** setiap push dan PR dites di GitHub Actions. VPS hanya diperbarui saat kamu membuat tag rilis (`v1.2.3`), lewat SSH, dengan cek kesehatan dan pemulihan otomatis ([langkah 5.8](#58-deploy-otomatis-github-actions)).
 - **Realtime:** perubahan dikirim lewat SSE. Animasi kantor digambar di browser (±30 fps, berhenti saat tab disembunyikan). Membuka atau menutup halaman tidak memengaruhi pekerjaan agen.
 
@@ -367,7 +368,7 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `PORT` / `HOST` | `8787` / `127.0.0.1` | Biarkan `127.0.0.1` jika memakai nginx |
 | `COOKIE_SECURE` | `0` | Isi `1` setelah HTTPS aktif |
 | `DATA_DIR` | `./data` | Folder state dan semua hasil video |
-| `CLAUDE_MODEL` | (default Claude Code) | Misal `claude-opus-5-5` atau `claude-sonnet-5-5` |
+| `CLAUDE_MODEL` | (default Claude Code) | Misal `claude-opus-5-5` atau `claude-sonnet-5-5`. Bisa juga diganti dari tab CEO → Model Claude (tanpa restart) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | — | Token login jangka panjang dari `claude setup-token` |
 | `LIGHT_CONCURRENCY` | `1` | Tahap ringan (Brainstorm, Script, QC) yang boleh jalan bersamaan |
 | `HEAVY_CONCURRENCY` | `1` | Tahap Studio/render yang boleh jalan bersamaan |
@@ -378,6 +379,9 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `MONITOR_INTERVAL_SEC` | `5` | Interval sampel Ruang Server |
 | `ASSISTANT_MODEL` | — | Model khusus asisten, misal `claude-sonnet-5-5` agar lebih hemat |
 | `TIMEOUT_ASSISTANT_MIN` / `MAX_TURNS_ASSISTANT` | `6` / `20` | Batas asisten |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Arsip Telegram. Kosong = fitur mati (tidak ada file yang dihapus). Lihat [Arsip Telegram](#arsip-telegram) |
+| `ARCHIVE_ENABLED` | `1` | Isi `0` untuk mematikan arsip otomatis walau token sudah diisi |
+| `MIN_FREE_DISK_GB` | `3` | Tahap render tidak dimulai jika sisa disk di bawah angka ini |
 | `MOCK_MODE` / `MOCK_SPEED` | `0` / `1` | Mode simulasi dan kecepatannya |
 | `PUBLIC_URL` | — | Opsional, bisa diisi dari aplikasi. Alamat publik kantor untuk callback OAuth |
 | `SECRET_KEY` | otomatis | Opsional. Kunci enkripsi token dan client (64 hex). Kosong = dibuat otomatis di `data/secrets/.master-key` |
@@ -387,6 +391,18 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `STATS_INTERVAL_HOURS` | `6` | Interval pembaruan views/likes |
 | `MAX_CONCURRENT_UPLOADS` | `1` | Upload yang boleh berjalan bersamaan |
 | `NOTIFY_WEBHOOK_URL` | — | Webhook (misal Discord) untuk kabar tayang, gagal, atau akun bermasalah |
+
+### Arsip Telegram
+
+1. Chat **@BotFather** → kirim `/newbot` → salin token bot.
+2. Buat **channel private** baru, lalu tambahkan bot sebagai **admin** dengan izin *Post Messages* dan *Pin Messages*.
+3. Kirim satu pesan di channel tersebut, lalu ambil ID channel (angka berawalan `-100`):
+   ```bash
+   curl -s "https://api.telegram.org/bot<TOKEN>/getUpdates" | grep -o '"chat":{"id":-100[0-9]*'
+   ```
+4. Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di `.env`, lalu restart server.
+
+Job yang selesai diarsipkan otomatis, kecuali yang QC-nya minta perbaikan. Job itu bisa diarsipkan manual dengan tombol **📦 Arsipkan sekarang**, dan dipulihkan dengan **📥 Pulihkan file kerja**. Karena batas Bot API (unduhan maks. 20 MB), arsip dipecah per 19 MB. Token bot dan `ACCESS_TOKEN` tidak diteruskan ke agen Claude.
 
 **Saran concurrency menurut RAM:**
 

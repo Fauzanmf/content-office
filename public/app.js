@@ -64,7 +64,7 @@
   };
   const fmtSize = (b) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : b > 1e3 ? `${Math.round(b / 1e3)} KB` : `${b} B`);
   const fmtTime = (t) => new Date(t).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const STATUS_LABEL = { queued: 'Antre', running: 'Dikerjakan', done: 'Selesai', error: 'Gagal', cancelled: 'Dibatalkan' };
+  const STATUS_LABEL = { queued: 'Antre', running: 'Dikerjakan', restoring: 'Memulihkan arsip', done: 'Selesai', error: 'Gagal', cancelled: 'Dibatalkan' };
   const divOf = (id) => S.divisions.find((d) => d.id === id);
   const jobsSorted = () => [...S.jobs.values()].sort((a, b) => b.createdAt - a.createdAt);
 
@@ -147,6 +147,9 @@
         S.rules = st.rules || [];
         S.jobs = new Map(st.jobs.map((j) => [j.id, j]));
         S.settings = st.settings;
+        S.modelChoices = st.modelChoices || [];
+        S.archiveEnabled = !!st.archiveEnabled;
+        S.defaultModels = st.defaultModels || {};
         S.usage = st.usage;
         S.sessions = st.sessions || [];
         S.monitor = st.monitor;
@@ -826,6 +829,8 @@
             }
           } })
         : null,
+      ...archiveButtons(job),
+      !['queued', 'running', 'restoring'].includes(job.status)
       job.publish ? el('span', { class: `pill ${PUB_PILL[job.publish.status] || ''}`, text: PUB_LABEL[job.publish.status] || job.publish.status }) : null,
       job.publish ? el('button', { class: 'btn small ghost', text: 'Buka di Sosmed', onclick: () => openSocial(job.divisionId, { jobId: job.id }) }) : null,
       job.status === 'done' || hasVideo(job) ? el('button', { class: 'btn small ghost', text: 'Rak video', onclick: () => openShelf(job.divisionId, job.id) }) : null,
@@ -867,6 +872,10 @@
           el('h3', { class: 'item-title', style: 'white-space:normal', text: job.title || job.topic || 'Ide baru (sedang dipikirkan)' }),
           el('span', { class: `pill ${job.status}`, text: STATUS_LABEL[job.status] || job.status }),
         ]),
+        el('div', { class: 'muted small', text: `${d?.name || 'Divisi terhapus'} · dibuat ${fmtTime(job.createdAt)}${job.topic ? ` · arahan: ${job.topic}` : ''}${job.costUsd ? ` · ≈ $${job.costUsd.toFixed(2)}` : ''}` }),
+        job.qc ? el('div', { class: `pill ${job.qc === 'siap' ? 'done' : 'error'}`, style: 'align-self:flex-start', text: job.qc === 'siap' ? 'QC: siap diunggah' : 'QC: perlu perbaikan' }) : null,
+        el('div', { class: 'activity', text: job.error ? `❗ ${job.error}` : job.activity || '' }),
+        archiveInfo(job),
         kv([
           ['Divisi', d?.name || 'Divisi terhapus'],
           ['Dibuat', fmtTime(job.createdAt)],
@@ -884,6 +893,35 @@
       ]),
     );
     log.scrollTop = keepBottom ? log.scrollHeight : prevScroll;
+  }
+
+  // ---------- arsip Telegram ----------
+  function archiveInfo(job) {
+    const a = job.archive;
+    if (!a) return S.archiveEnabled && job.status === 'done' && job.qc === 'perbaikan' ? el('div', { class: 'muted small', text: '📦 Belum diarsipkan (QC minta perbaikan). Arsipkan manual jika sudah final.' }) : null;
+    const label = {
+      queued: '📦 Menunggu giliran diarsipkan ke Telegram…',
+      uploading: `📦 Mengunggah arsip ke Telegram${a.progress ? ` (${a.progress})` : ''}…`,
+      done: a.pruned
+        ? `📦 Diarsipkan di Telegram (${a.parts} part, ${fmtSize(a.size)}). File kerja ${fmtSize(a.freedBytes || 0)} dihapus dari server; otomatis diambil lagi saat revisi.`
+        : `📦 Diarsipkan di Telegram (${a.parts} part). File kerja sedang ada di server${a.progress ? ` (${a.progress})` : ''}.`,
+      superseded: '📦 Arsip versi lama ada di Telegram; versi revisi akan diarsipkan setelah selesai.',
+      error: `⚠️ Arsip gagal: ${a.error || 'tidak diketahui'} — file kerja tetap aman di server.`,
+    }[a.status];
+    return el('div', { class: `muted small archive ${a.status}` }, [
+      el('span', { text: label || `📦 ${a.status}` }),
+      a.link ? el('a', { href: a.link, target: '_blank', rel: 'noopener', text: ' Buka di Telegram ↗' }) : null,
+    ]);
+  }
+  function archiveButtons(job) {
+    if (!S.archiveEnabled || job.status !== 'done') return [];
+    const a = job.archive;
+    const post = (action) => () => api(`/api/jobs/${job.id}/${action}`, { method: 'POST', body: {} }).catch((e) => alert(e.message));
+    if (a && a.pruned) return [el('button', { class: 'btn small ghost', text: '📥 Pulihkan file kerja', onclick: post('restore') })];
+    if (!a || ['error', 'superseded'].includes(a.status) || (a.status === 'done' && !a.pruned)) {
+      return [el('button', { class: 'btn small ghost', text: a && a.status === 'error' ? '📦 Arsipkan ulang' : '📦 Arsipkan sekarang', onclick: post('archive') })];
+    }
+    return [];
   }
 
   // Perbarui durasi tahap yang berjalan tiap detik.
@@ -2164,7 +2202,30 @@
       $('coTagline').value = co.tagline || '';
       $('coColor').value = co.color || '#22d3ee';
     }
+    renderModels(fillForm);
   }
+  function renderModels(fillForm) {
+    const models = (S.settings && S.settings.models) || {};
+    for (const [id, key] of [['modelStaff', 'staff'], ['modelAssistant', 'assistant']]) {
+      const sel = $(id);
+      if (!fillForm && document.activeElement === sel) continue;
+      const def = (S.defaultModels || {})[key];
+      sel.replaceChildren(
+        el('option', { value: '', text: `Default (.env${def ? `: ${def}` : ''})` }),
+        ...(S.modelChoices || []).map((m) => el('option', { value: m, text: m })),
+      );
+      sel.value = models[key] || '';
+    }
+  }
+  $('modelForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/settings/models', { method: 'PUT', body: { staff: $('modelStaff').value, assistant: $('modelAssistant').value } });
+      $('modelMsg').textContent = '✔ Model disimpan. Berlaku untuk sesi berikutnya.';
+    } catch (err) {
+      $('modelMsg').textContent = `Gagal: ${err.message}`;
+    }
+  };
   $('companyForm').onsubmit = async (e) => {
     e.preventDefault();
     try {

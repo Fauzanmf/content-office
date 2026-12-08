@@ -163,6 +163,10 @@ function serveFile(req, res, file, extraHeaders = {}) {
 
 // ---------- data publik ----------
 function publicJob(job, full = false) {
+  const { dir, cancelRequested, archive, ...rest } = job;
+  // Ringkasan arsip untuk UI (tanpa daftar file_id Telegram).
+  const a = archive && { status: archive.status, error: archive.error, progress: archive.progress, pruned: !!archive.pruned, size: archive.size, freedBytes: archive.freedBytes, parts: (archive.parts || []).length, link: archive.link, at: archive.at };
+  return { ...rest, archive: a || null, log: full ? job.log : (job.log || []).slice(-40) };
   const { dir, cancelRequested, publish, ...rest } = job;
   return { ...rest, publish: publicPublish(publish), log: full ? job.log : (job.log || []).slice(-40) };
 }
@@ -186,6 +190,9 @@ function snapshot() {
     rules: store.data.rules,
     jobs: store.data.jobs.map((j) => publicJob(j)),
     settings: store.data.settings,
+    modelChoices: cfg.modelChoices,
+    archiveEnabled: orch.archiver.enabled,
+    defaultModels: { staff: cfg.claudeModel, assistant: cfg.assistantModel || cfg.claudeModel },
     usage: usageSummary(),
     sessions: store.data.sessions.slice(-100),
     monitor: monitor.latest,
@@ -212,6 +219,15 @@ function cleanSettings(b) {
     },
   };
 }
+function cleanModels(b) {
+  const out = {};
+  for (const k of ['staff', 'assistant']) {
+    const v = String((b && b[k]) ?? '');
+    if (v && !cfg.modelChoices.includes(v)) throw Object.assign(new Error(`Model tidak dikenal: ${v.slice(0, 60)}`), { status: 400 });
+    out[k] = v;
+  }
+  return out;
+}
 
 // ---------- SSE ----------
 const clients = new Set();
@@ -234,6 +250,9 @@ monitor.on('sample', (m) => {
 });
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
+  // Buang catatan percobaan login yang sudah kedaluwarsa agar Map tidak tumbuh tanpa batas.
+  const cutoff = Date.now() - 15 * 60000;
+  for (const [ip, e] of loginAttempts) if (e.t < cutoff) loginAttempts.delete(ip);
 }, 25000);
 
 // ---------- validasi ----------
@@ -399,6 +418,14 @@ async function handle(req, res) {
       return send(res, 200, store.data.settings);
     }
 
+    // model Claude (berlaku untuk sesi berikutnya)
+    if (p === '/api/settings/models' && req.method === 'PUT') {
+      store.data.settings = { ...store.data.settings, models: cleanModels(await readJson(req)) };
+      store.save();
+      broadcast({ type: 'settings', settings: store.data.settings });
+      return send(res, 200, store.data.settings);
+    }
+
     // asisten CEO
     if (p === '/api/assistant' && req.method === 'POST') {
       const text = String((await readJson(req)).text || '').trim().slice(0, 4000);
@@ -519,7 +546,7 @@ async function handle(req, res) {
       const job = orch.removeDirective(dm[1], dm[2]);
       return job ? send(res, 200, publicJob(job)) : send(res, 404, { error: 'Tidak ditemukan' });
     }
-    m = p.match(/^\/api\/jobs\/([a-f0-9]+)(?:\/(cancel|retry|log|files\/(.+)))?$/);
+    m = p.match(/^\/api\/jobs\/([a-f0-9]+)(?:\/(cancel|retry|archive|restore|log|files\/(.+)))?$/);
     if (m) {
       const job = store.job(m[1]);
       if (!job) return send(res, 404, { error: 'Job tidak ditemukan' });
@@ -534,6 +561,8 @@ async function handle(req, res) {
         const j = orch.retry(job.id);
         return j ? send(res, 200, publicJob(j)) : send(res, 409, { error: 'Job ini tidak bisa diulang' });
       }
+      if (action === 'archive' && req.method === 'POST') return send(res, 202, publicJob(orch.archiveJob(job.id)));
+      if (action === 'restore' && req.method === 'POST') return send(res, 202, publicJob(orch.restoreJob(job.id)));
       if (action === 'log' && req.method === 'GET') {
         const f = path.join(job.dir, 'log.txt');
         if (!fs.existsSync(f)) return send(res, 200, '');
