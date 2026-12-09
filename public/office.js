@@ -524,8 +524,29 @@
       cam.y = loY > hiY ? (b.minY + b.maxY) / 2 : Math.min(hiY, Math.max(loY, cam.y));
     }
 
+    // Pelat lantai saja (tanpa dinding gedung, taman, papan reklame), dalam koordinat dunia.
+    _floorBounds() {
+      const { x0, y0, x1, y1 } = this.building;
+      const pts = [P(x0, y0, 0), P(x1, y0, 0), P(x0, y1, 0), P(x1, y1, -14)];
+      return { minX: Math.min(...pts.map((p) => p.x)), maxX: Math.max(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxY: Math.max(...pts.map((p) => p.y)) };
+    }
+
+    // Tampilan awal mode per lantai: pelat lantai memenuhi tinggi layar. Di layar potret (HP) lebarnya
+    // boleh melewati tepi dan menimpa sedikit tombol; geser atau cubit untuk melihat sisanya.
+    // Di layar lanskap lantai tetap muat penuh, dihitung dari pelat lantai saja.
+    _fitFloor() {
+      const b = this._floorBounds();
+      const pad = 12;
+      const zh = (this.h - pad * 2) / (b.maxY - b.minY);
+      const zw = (this.w - pad * 2) / (b.maxX - b.minX);
+      const zoom = Math.min(1.6, this.h > this.w ? zh : Math.min(zh, zw));
+      this.cam = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, zoom };
+      this._clampCam();
+    }
+
     fit(rooms) {
       let b;
+      if (!rooms && this.building && this.view === 'floor') return this._fitFloor();
       if (!rooms && this.building) {
         b = this._wholeBounds();
       } else {
