@@ -43,7 +43,12 @@
 
     <section class="stage">
       <canvas id="office" aria-label="Tampilan kantor digital isometrik"></canvas>
-      <div class="hint">Klik karakter, rak, atau ruangan untuk membuka detail · seret untuk geser · scroll/cubit untuk zoom</div>
+      <div class="view-switch" role="group" aria-label="Mode tampilan kantor">
+        <button type="button" id="viewClassic" aria-pressed="true" title="Semua ruang dalam satu pemandangan">Klasik</button>
+        <button type="button" id="viewFloor" aria-pressed="false" title="Satu lantai per layar, pindah lewat lift">Per lantai</button>
+      </div>
+      <nav id="lift" class="lift hidden" aria-label="Lift antar lantai"></nav>
+      <div id="officeHint" class="hint">Klik karakter, rak, atau ruangan untuk membuka detail · seret atau geser dua jari untuk menggeser · cubit atau Ctrl + scroll untuk zoom</div>
       <div id="banner" class="banner hidden"></div>
     </section>
   </main>
@@ -220,12 +225,13 @@
           <div id="ruleList" class="list"></div>
         </section>
 
-        <section class="ceo-section">
+        <section class="ceo-section" id="divisionSection">
           <h3>Niche / Divisi</h3>
           <div id="divisionList" class="list"></div>
         <button id="newDivisionBtn" class="btn">Divisi baru</button>
         <form id="divisionForm" class="form hidden">
           <h3 id="divisionFormTitle">Divisi baru</h3>
+          <p id="divSlotNote" class="muted small hidden"></p>
           <input type="hidden" id="divId" />
           <label>Nama divisi <input id="divName" maxlength="40" required placeholder="Misal: Sains Seru" /></label>
           <label>Niche <textarea id="divNiche" rows="2" maxlength="400" required placeholder="Misal: fakta sains unik untuk remaja, dijelaskan dengan analogi lucu"></textarea></label>

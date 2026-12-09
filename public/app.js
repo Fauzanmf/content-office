@@ -70,6 +70,15 @@
 
   // ---------- kantor ----------
   const office = new window.Office($('office'), {
+    onFloorChange: (info) => {
+      if (info.view === 'floor') storeSet(FLOOR_KEY, String(info.floor));
+      renderLift();
+    },
+    onSelectEmptySlot: (floor, slot) => {
+      if (S.selectedJob) closeJob();
+      switchTab('ceo');
+      openDivisionForm(null, { floor, slot });
+    },
     onSelectJob: (id) => openJob(id),
     onSelectDivision: (id) => {
       $('cmdDivision').value = id;
@@ -103,6 +112,97 @@
   });
   $('fitBtn').onclick = () => office.resetView();
   window.kantor = { office, state: S };
+
+  // ---------- tampilan: klasik atau per lantai ----------
+  let viewApplied = false;
+  const VIEW_KEY = 'kantor.view';
+  const FLOOR_KEY = 'kantor.floor';
+  function storeGet(k) {
+    try { return localStorage.getItem(k); } catch { return null; }
+  }
+  function storeSet(k, v) {
+    try { localStorage.setItem(k, v); } catch { /* penyimpanan dimatikan: pilihan tidak diingat */ }
+  }
+  const HINT_CLASSIC = 'Klik karakter, rak, atau ruangan untuk membuka detail · seret atau geser dua jari untuk menggeser · cubit atau Ctrl + scroll untuk zoom';
+  const HINT_FLOOR = 'Klik ruangan atau grid kosong · cubit atau Ctrl + scroll untuk zoom, lalu seret untuk menggeser · pindah lantai lewat lift di kanan';
+  const CHEVRON = (up) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${up ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg>`;
+  const floorName = (f) => (S.floors && S.floors[f] && S.floors[f].name) || '';
+  const floorLabel = (f) => (f === 'atap' ? 'Atap' : `Lantai ${f}`) + (f !== 'atap' && floorName(f) ? `: ${floorName(f)}` : '');
+
+  function applyView(mode, persist = true) {
+    const saved = storeGet(FLOOR_KEY); // dibaca sebelum setView, yang ikut memicu penyimpanan
+    office.setView(mode);
+    if (mode === 'floor') {
+      if (saved) office.setFloor(saved === 'atap' ? 'atap' : Number(saved));
+    }
+    $('viewClassic').setAttribute('aria-pressed', String(mode !== 'floor'));
+    $('viewFloor').setAttribute('aria-pressed', String(mode === 'floor'));
+    $('officeHint').textContent = mode === 'floor' ? HINT_FLOOR : HINT_CLASSIC;
+    if (persist) storeSet(VIEW_KEY, mode);
+    renderLift();
+  }
+  $('viewClassic').onclick = () => applyView('classic');
+  $('viewFloor').onclick = () => applyView('floor');
+
+  // Lantai yang punya video gagal (keadaan nyata); Atap ikut bila Ruang Server menandai masalah.
+  function troubledFloors() {
+    const out = new Set();
+    for (const j of S.jobs.values()) {
+      if (j.status !== 'error') continue;
+      const r = office.roomById && office.roomById.get(j.divisionId);
+      if (r && r.floor) out.add(r.floor);
+    }
+    if (!$('serverDot').classList.contains('hidden')) out.add('atap');
+    return out;
+  }
+
+  function renderLift() {
+    const lift = $('lift');
+    const on = office.view === 'floor';
+    lift.classList.toggle('hidden', !on);
+    if (!on) return;
+    const n = office.floorCount || 1;
+    const goto = (f) => () => office.setFloor(f);
+    if (lift.dataset.n !== String(n)) {
+      // Dibangun ulang hanya saat jumlah lantai berubah, supaya fokus keyboard tidak hilang.
+      lift.dataset.n = String(n);
+      lift.replaceChildren();
+      const step = (up) => {
+        const b = el('button', { type: 'button', class: 'step', 'data-step': up ? 'up' : 'down', title: up ? 'Naik satu lantai' : 'Turun satu lantai', 'aria-label': up ? 'Naik satu lantai' : 'Turun satu lantai' });
+        b.innerHTML = CHEVRON(up); // SVG statis, tanpa data pengguna
+        return b;
+      };
+      lift.append(step(true));
+      const floors = ['atap'];
+      for (let f = n; f >= 1; f--) floors.push(f);
+      for (const f of floors) {
+        const b = el('button', { type: 'button', 'data-floor': String(f), text: f === 'atap' ? 'Atap' : String(f) });
+        b.append(el('i', { class: 'flr-dot hidden', 'aria-hidden': 'true' }));
+        lift.append(b);
+      }
+      lift.append(step(false));
+      lift.querySelector('[data-step="up"]').after(el('div', { class: 'sep', 'aria-hidden': 'true' }));
+      lift.querySelector('[data-step="down"]').before(el('div', { class: 'sep', 'aria-hidden': 'true' }));
+    }
+    const bad = troubledFloors();
+    for (const b of lift.querySelectorAll('[data-floor]')) {
+      const raw = b.dataset.floor;
+      const f = raw === 'atap' ? 'atap' : Number(raw);
+      const label = floorLabel(f) + (bad.has(f) ? ', perlu perhatian' : '');
+      b.title = label;
+      b.setAttribute('aria-label', label);
+      b.onclick = goto(f);
+      if (f === office.floor) b.setAttribute('aria-current', 'true');
+      else b.removeAttribute('aria-current');
+      b.querySelector('.flr-dot').classList.toggle('hidden', !bad.has(f));
+    }
+    const up = lift.querySelector('[data-step="up"]');
+    const down = lift.querySelector('[data-step="down"]');
+    up.disabled = office.floor === 'atap';
+    down.disabled = office.floor === 1;
+    up.onclick = goto(office.floor === n ? 'atap' : office.floor + 1);
+    down.onclick = goto(office.floor === 'atap' ? n : office.floor - 1);
+  }
 
   // ---------- login ----------
   function showLogin() {
@@ -145,6 +245,8 @@
         S.limits = st.limits;
         S.divisions = st.divisions;
         S.rules = st.rules || [];
+        S.floors = st.floors || {};
+        office.setFloors(S.floors);
         S.jobs = new Map(st.jobs.map((j) => [j.id, j]));
         S.settings = st.settings;
         S.modelChoices = st.modelChoices || [];
@@ -161,6 +263,11 @@
         office.setMonitor(S.monitor);
         office.setAssistant(S.assistant);
         office.setData(S.divisions, jobsSorted(), true, S.rules);
+        if (!viewApplied) {
+          viewApplied = true;
+          if (storeGet(VIEW_KEY) === 'floor') applyView('floor', false);
+        }
+        renderLift();
         renderAll();
         renderCompany(true);
         renderSocial();
@@ -179,6 +286,10 @@
         if (i >= 0) S.divisions[i] = msg.division;
         else S.divisions.push(msg.division);
         scheduleRender();
+      } else if (msg.type === 'floors') {
+        S.floors = msg.floors || {};
+        office.setFloors(S.floors);
+        renderLift();
       } else if (msg.type === 'memo') {
         office.memo(msg.memo);
       } else if (msg.type === 'rules') {
@@ -239,6 +350,7 @@
     requestAnimationFrame(() => {
       renderPending = false;
       office.setData(S.divisions, jobsSorted(), false, S.rules);
+      renderLift();
       renderStats();
       renderRules();
       renderDivisionSelects();
@@ -353,6 +465,7 @@
   function closeModal() {
     if (!S.tab) return;
     S.tab = null;
+    if (S.slotTarget) closeDivisionForm(); // jangan biarkan target grid menempel ke formulir berikutnya
     $('modal').classList.add('hidden');
     $('modal').setAttribute('aria-hidden', 'true');
     document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
@@ -616,8 +729,16 @@
   }
 
   const PALETTE = ['#6366f1', '#ec4899', '#14b8a6', '#f59e0b', '#8b5cf6', '#06b6d4', '#84cc16', '#f43f5e'];
-  function openDivisionForm(d) {
+  // slot = {floor, slot}: formulir dibuka dari grid kosong di kanvas, jadi ruang baru menempati grid itu.
+  function openDivisionForm(d, slot) {
     S.editingDivision = d ? d.id : null;
+    S.slotTarget = !d && slot ? slot : null;
+    $('tab-ceo').classList.toggle('slot-mode', !!S.slotTarget);
+    $('divSlotNote').classList.toggle('hidden', !S.slotTarget);
+    if (S.slotTarget) {
+      $('divSlotNote').textContent = `Ruang baru ini menempati grid kosong yang kamu pilih di Lantai ${slot.floor}.`;
+      $('modalTitle').textContent = `Divisi baru di Lantai ${slot.floor}`;
+    }
     $('divisionFormTitle').textContent = d ? `Edit divisi: ${d.name}` : 'Divisi baru';
     $('divName').value = d?.name || '';
     $('divNiche').value = d?.niche || '';
@@ -635,11 +756,18 @@
     $('divName').focus();
   }
   function closeDivisionForm() {
+    S.slotTarget = null;
+    $('tab-ceo').classList.remove('slot-mode');
+    $('divSlotNote').classList.add('hidden');
     $('divisionForm').classList.add('hidden');
     $('newDivisionBtn').classList.remove('hidden');
   }
   $('newDivisionBtn').onclick = () => openDivisionForm(null);
-  $('divCancel').onclick = closeDivisionForm;
+  $('divCancel').onclick = () => {
+    const fromSlot = !!S.slotTarget;
+    closeDivisionForm();
+    if (fromSlot) closeModal();
+  };
   $('divisionForm').onsubmit = async (e) => {
     e.preventDefault();
     const body = {
@@ -654,6 +782,11 @@
       notes: $('divNotes').value,
       channel: $('divChannel').value,
     };
+    if (!S.editingDivision && S.slotTarget) {
+      body.floor = S.slotTarget.floor;
+      body.slot = S.slotTarget.slot;
+    }
+    const fromSlot = !!S.slotTarget;
     try {
       if (S.editingDivision) await api(`/api/divisions/${S.editingDivision}`, { method: 'PUT', body });
       else {
@@ -661,6 +794,7 @@
         $('cmdDivision').value = d.id;
       }
       closeDivisionForm();
+      if (fromSlot) closeModal();
     } catch (err) {
       $('divMsg').textContent = err.message;
     }

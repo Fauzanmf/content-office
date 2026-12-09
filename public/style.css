@@ -432,3 +432,27 @@ h4 { text-transform: none; }
 .alert .row { margin-top: 6px; }
 .qadd .error:empty { display: none; }
 .thumbfinal { display: block; max-width: 100%; height: auto; max-height: 220px; border-radius: 8px; border: 1px solid var(--line); background: #0b1220; }
+
+/* ---------- pemilih tampilan dan lift ---------- */
+.view-switch { position: absolute; top: 10px; left: 10px; display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 2px; gap: 2px; z-index: 5; }
+.view-switch button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; font-size: 13px; }
+.view-switch button:hover { color: var(--text); }
+.view-switch button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.lift { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 2px; padding: 3px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); z-index: 5; max-height: calc(100% - 100px); overflow-y: auto; }
+.lift button { position: relative; min-width: 38px; min-height: 34px; padding: 0 6px; border: 0; border-radius: 8px; background: none; color: var(--muted); cursor: pointer; font-size: 13px; font-weight: 600; }
+.lift button:hover:not(:disabled) { color: var(--text); background: var(--panel2); }
+.lift button:disabled { opacity: .35; cursor: default; }
+.lift button[aria-current="true"] { background: var(--accent); color: #fff; }
+.lift button.step { display: flex; align-items: center; justify-content: center; }
+.lift .sep { height: 1px; background: var(--line); margin: 2px 4px; }
+.lift .flr-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--err); border: 1px solid var(--panel); }
+.view-switch button:focus-visible, .lift button:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 1px; }
+@media (max-width: 820px) {
+  .view-switch { top: 8px; left: 8px; }
+  .lift { right: 6px; }
+}
+
+/* Menambah divisi dari grid kosong di kanvas: hanya formulir divisi yang tampil di modal CEO. */
+#tab-ceo.slot-mode > .ceo-section:not(#divisionSection) { display: none; }
+#tab-ceo.slot-mode #divisionSection > h3:first-child, #tab-ceo.slot-mode #divisionList { display: none; }
+#tab-ceo.slot-mode #divisionFormTitle { display: none; }
