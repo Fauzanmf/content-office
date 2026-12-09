@@ -7,37 +7,76 @@ const path = require('path');
 const crypto = require('crypto');
 const EventEmitter = require('events');
 
-const { nextSlot, backoffMs, parsePublikasiMd, zonedTime, Publisher, ensureSocial } = require('../lib/publisher');
+const { backoffMs, parsePublikasiMd, zonedTime, Publisher, ensureSocial, validateQueues, openSessions, nextSessionStart, estimate, finishedDateQueues } = require('../lib/publisher');
 const { Secrets } = require('../lib/secrets');
 const { createMockAdapter } = require('../lib/social/mock');
 const Store = require('../lib/store');
-const { Orchestrator } = require('../lib/orchestrator');
+const { Orchestrator, STAGES } = require('../lib/orchestrator');
 
-const JKT = { tz: 'Asia/Jakarta', slots: ['12:00', '19:00'], days: [0, 1, 2, 3, 4, 5, 6], maxPerDay: 2 };
+// Awal berkas JPEG yang sah (cukup untuk pemeriksaan tipe berkas).
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+const TZ = 'Asia/Jakarta';
 const wib = (y, m, d, h, mi = 0) => Date.UTC(y, m - 1, d, h - 7, mi); // WIB = UTC+7, tanpa DST
+const Q = (o) => ({ id: 'aa11bb', start: '12:00', end: '15:00', repeat: 'daily', date: null, slots: 1, ...o });
 
-test('slot berikutnya di zona Asia/Jakarta', () => {
-  const from = wib(2026, 12, 7, 10);
-  assert.equal(nextSlot(JKT, [], from), wib(2026, 12, 7, 12));
-  assert.equal(nextSlot(JKT, [wib(2026, 12, 7, 12)], from), wib(2026, 12, 7, 19), 'slot yang sama tidak dipakai dua video');
-  assert.equal(nextSlot(JKT, [], wib(2026, 12, 7, 20)), wib(2026, 12, 8, 12), 'lewat jam terakhir → besok');
-  assert.equal(nextSlot(JKT, [], wib(2026, 12, 7, 12)), wib(2026, 12, 7, 19), 'tepat di jam slot → slot berikutnya');
+test('sesi antrean harian terbuka hanya di dalam rentang jam', () => {
+  const qs = [Q()];
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 7, 11, 59)).length, 0);
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 7, 12)).length, 1, 'tepat di jam mulai sudah terbuka');
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 7, 14, 59))[0].key, 'aa11bb:2026-12-07');
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 7, 15)).length, 0, 'jam selesai tidak termasuk');
 });
 
-test('maksimal per hari dihormati', () => {
-  const from = wib(2026, 12, 7, 10);
-  assert.equal(nextSlot({ ...JKT, maxPerDay: 1 }, [wib(2026, 12, 7, 12)], from), wib(2026, 12, 8, 12));
-  assert.equal(nextSlot(JKT, [wib(2026, 12, 7, 12), wib(2026, 12, 7, 19)], from), wib(2026, 12, 8, 12));
-  // Video yang tayang lebih awal di hari yang sama ikut dihitung.
-  assert.equal(nextSlot({ ...JKT, maxPerDay: 1 }, [wib(2026, 12, 7, 8)], from), wib(2026, 12, 8, 12));
+test('antrean tanggal tertentu hanya terbuka di tanggal itu', () => {
+  const qs = [Q({ repeat: 'date', date: '2026-12-08' })];
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 7, 13)).length, 0);
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 8, 13)).length, 1);
+  assert.equal(nextSessionStart(qs, TZ, wib(2026, 12, 7, 13)), wib(2026, 12, 8, 12));
+  assert.equal(nextSessionStart(qs, TZ, wib(2026, 12, 8, 13)), null, 'tidak ada sesi lagi setelah tanggalnya lewat');
 });
 
-test('hari aktif dihormati', () => {
-  const from = wib(2026, 12, 7, 10);
-  const t = nextSlot({ ...JKT, days: [3] }, [], from); // hanya Rabu
-  const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Jakarta', weekday: 'short' }).format(new Date(t));
-  assert.equal(wd, 'Wed');
-  assert.ok(t > from);
+test('perkiraan jam tayang mengikuti slot kosong: 1 slot harian = 1 video per hari', () => {
+  const qs = [Q()];
+  const now = wib(2026, 12, 7, 10);
+  assert.deepEqual(estimate(qs, TZ, 3, new Map(), now), [wib(2026, 12, 7, 12), wib(2026, 12, 8, 12), wib(2026, 12, 9, 12)]);
+  // Slot hari ini sudah terpakai: video pertama menunggu sampai besok.
+  assert.deepEqual(estimate(qs, TZ, 1, new Map([['aa11bb:2026-12-07', 1]]), now), [wib(2026, 12, 8, 12)]);
+  // Sesi yang sudah terbuka: bisa diunggah sekarang juga.
+  assert.deepEqual(estimate([Q({ slots: 2 })], TZ, 3, new Map(), wib(2026, 12, 7, 13)), [wib(2026, 12, 7, 13), wib(2026, 12, 7, 13), wib(2026, 12, 8, 12)]);
+  assert.deepEqual(estimate([], TZ, 2, new Map(), now), []);
+});
+
+test('antrean tanggal selesai: slot habis dan upload beres, jam habis, atau tanggal lewat', () => {
+  const q = Q({ repeat: 'date', date: '2026-12-08' });
+  const key = 'aa11bb:2026-12-08';
+  const at = wib(2026, 12, 8, 13);
+  assert.equal(finishedDateQueues([q], TZ, at, new Map(), new Map()).length, 0, 'masih ada slot kosong');
+  assert.equal(finishedDateQueues([q], TZ, at, new Map([[key, 1]]), new Map([[key, 1]])).length, 0, 'slot habis tapi upload belum beres');
+  assert.equal(finishedDateQueues([q], TZ, at, new Map([[key, 1]]), new Map()).length, 1);
+  assert.equal(finishedDateQueues([q], TZ, wib(2026, 12, 8, 15), new Map(), new Map()).length, 1, 'jam selesai lewat');
+  assert.equal(finishedDateQueues([q], TZ, wib(2026, 12, 9, 8), new Map(), new Map()).length, 1, 'tanggal lewat');
+  assert.equal(finishedDateQueues([Q()], TZ, wib(2026, 12, 9, 16), new Map(), new Map()).length, 0, 'antrean harian tidak pernah selesai');
+});
+
+test('validateQueues menolak masukan yang salah dan merapikan yang benar', () => {
+  const now = wib(2026, 12, 8, 10);
+  const bad = (q, re) => assert.throws(() => validateQueues([q], TZ, now), re);
+  bad({ start: '15:00', end: '12:00', repeat: 'daily', slots: 1 }, /Jam selesai/);
+  bad({ start: '12:00', end: '12:00', repeat: 'daily', slots: 1 }, /Jam selesai/);
+  bad({ start: '25:00', end: '26:00', repeat: 'daily', slots: 1 }, /berformat/);
+  bad({ start: '12:00', end: '15:00', repeat: 'weekly', slots: 1 }, /harian atau tanggal/);
+  bad({ start: '12:00', end: '15:00', repeat: 'daily', slots: 0 }, /Slot/);
+  bad({ start: '12:00', end: '15:00', repeat: 'daily', slots: 21 }, /Slot/);
+  bad({ start: '12:00', end: '15:00', repeat: 'date', date: '2026-12-07', slots: 1 }, /sudah lewat/);
+  bad({ start: '06:00', end: '09:00', repeat: 'date', date: '2026-12-08', slots: 1 }, /Sesi hari ini sudah lewat/);
+  bad({ start: '12:00', end: '15:00', repeat: 'date', date: '2026-02-31', slots: 1 }, /tidak valid/);
+  assert.throws(() => validateQueues(Array.from({ length: 21 }, () => Q()), TZ, now), /Maksimal/);
+  const [ok, ok2] = validateQueues([{ start: '9:00', end: '10:30', repeat: 'daily', slots: '2' }, { start: '12:00', end: '15:00', repeat: 'date', date: '2026-12-08', slots: 1 }], TZ, now);
+  assert.equal(ok.start, '09:00');
+  assert.equal(ok.slots, 2);
+  assert.match(ok.id, /^[a-f0-9]{8}$/);
+  assert.notEqual(ok.id, ok2.id);
+  assert.deepEqual(validateQueues([], TZ, now), []);
 });
 
 test('zona dengan DST tetap tepat', () => {
@@ -74,7 +113,7 @@ function setup() {
   let publishCalls = 0;
   const realPublish = adapter.publish;
   adapter.publish = (o) => (publishCalls++, realPublish(o));
-  const cfg = { mockSocial: true, mockSpeed: 200, maxConcurrentUploads: 1, statsIntervalHours: 6 };
+  const cfg = { mockSocial: true, mockSpeed: 200, maxConcurrentUploads: 0, statsIntervalHours: 6 };
   const pub = new Publisher({ store, cfg, orch, secrets, adapters: { youtube: adapter }, autoStart: false });
   const mkDiv = (name) => {
     const div = { id: crypto.randomBytes(6).toString('hex'), name, format: '9:16' };
@@ -120,8 +159,7 @@ test('video divisi A tidak pernah terunggah ke akun divisi B', async () => {
   const jobs = [mkJob(A, 'Video A1'), mkJob(B, 'Video B1'), mkJob(A, 'Video A2')];
   for (const j of jobs) {
     pub.onQcReady(j);
-    assert.equal(j.publish.status, 'waiting_approval', 'mode manual menunggu persetujuan');
-    pub.publishNow(j.id);
+    assert.equal(j.publish.status, 'scheduled', 'tanpa antrean langsung terbit, tanpa persetujuan');
   }
   await until(() => jobs.every((j) => j.publish.status === 'published'));
   for (const j of jobs) {
@@ -135,22 +173,230 @@ test('video divisi A tidak pernah terunggah ke akun divisi B', async () => {
   for (const t of [tA, tB]) assert.ok(!raw.includes(t.accessToken) && !raw.includes(t.refreshToken), 'token tidak boleh ada di state.json');
 });
 
-test('Tolak berarti tidak diunggah; Setujui menjadwalkan ke slot mendatang', async () => {
+test('tanpa antrean: video lolos QC langsung terbit tanpa aksi apa pun', async () => {
+  const { pub, mkDiv, mkJob, connect, until, calls } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const j = mkJob(A, 'Langsung');
+  pub.onQcReady(j);
+  assert.equal(j.publish.status, 'scheduled');
+  await until(() => j.publish.status === 'published');
+  assert.equal(calls(), 1);
+});
+
+test('upload tidak menunggu render Studio (job heavy) maupun divisi lain', async () => {
+  const { pub, orch, mkDiv, mkJob, connect, until } = setup();
+  orch.running.set('studio-job', { heavy: true });
+  const A = mkDiv('Sains');
+  const B = mkDiv('Dongeng');
+  await connect(A);
+  await connect(B);
+  const ja = mkJob(A, 'A');
+  const jb = mkJob(B, 'B');
+  pub.onQcReady(ja);
+  pub.onQcReady(jb);
+  pub.tick();
+  assert.deepEqual([ja.publish.status, jb.publish.status], ['uploading', 'uploading'], 'dua divisi diunggah bersamaan walau Studio sedang render');
+  await until(() => [ja, jb].every((j) => j.publish.status === 'published'));
+});
+
+test('satu divisi mengunggah satu video sekaligus (urutan terjaga)', async () => {
+  const { pub, mkDiv, mkJob, connect, until } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const [j1, j2] = [mkJob(A, '1'), mkJob(A, '2')];
+  pub.onQcReady(j1);
+  pub.onQcReady(j2);
+  pub.tick();
+  assert.equal(j1.publish.status, 'uploading');
+  assert.equal(j2.publish.status, 'scheduled', 'menunggu giliran divisi yang sama');
+  await until(() => [j1, j2].every((j) => j.publish.status === 'published'));
+  assert.ok(j1.publish.targets.youtube.publishedAt <= j2.publish.targets.youtube.publishedAt);
+});
+
+test('ada antrean: semua video ditampung, hanya sebanyak slot yang diunggah per sesi', async () => {
+  const { pub, mkDiv, mkJob, connect, until, calls } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  // Sesi harian yang selalu terbuka (00:00-23:59), 1 slot.
+  A.social.queues = [Q({ start: '00:00', end: '23:59', slots: 1 })];
+  const jobs = [mkJob(A, '1'), mkJob(A, '2'), mkJob(A, '3')];
+  jobs.forEach((j, i) => ((j.createdAt += i), pub.onQcReady(j), (j.publish.queuedAt += i)));
+  assert.deepEqual(jobs.map((j) => j.publish.status), ['queued', 'queued', 'queued'], 'semua masuk antrean dulu');
+  pub.tick();
+  assert.deepEqual(jobs.map((j) => j.publish.status), ['uploading', 'queued', 'queued'], 'FIFO: hanya satu yang diambil sesi');
+  await until(() => jobs[0].publish.status === 'published');
+  pub.tick();
+  assert.deepEqual(jobs.slice(1).map((j) => j.publish.status), ['queued', 'queued'], 'slot sesi hari ini sudah terpakai');
+  assert.equal(calls(), 1);
+  assert.ok(jobs[1].publish.etaAt > Date.now(), 'perkiraan jatuh di sesi berikutnya (besok)');
+  // Membatalkan video yang sudah diambil sesi membebaskan slotnya.
+  const stats = pub._sessionStats(A.id);
+  assert.equal([...stats.used.values()][0], 1);
+});
+
+test('di luar rentang jam antrean tidak ada yang diunggah', async () => {
   const { pub, mkDiv, mkJob, connect, calls } = setup();
   const A = mkDiv('Sains');
   await connect(A);
-  const j1 = mkJob(A, 'Ditolak');
-  const j2 = mkJob(A, 'Disetujui');
-  pub.onQcReady(j1);
-  pub.onQcReady(j2);
-  pub.reject(j1.id, 'kurang menarik');
-  pub.approve(j2.id);
-  assert.equal(j1.publish.status, 'rejected');
-  assert.equal(j2.publish.status, 'scheduled');
-  assert.ok(j2.publish.scheduledAt > Date.now(), 'dijadwalkan di slot mendatang');
+  const nowWib = new Date(Date.now() + 7 * 3600e3);
+  const h = nowWib.getUTCHours();
+  const hh = (n) => String(n).padStart(2, '0');
+  // Sesi 2 jam yang dimulai 3 jam lagi (sesi hari berikutnya bila lewat tengah malam).
+  const start = (h + 3) % 24;
+  if (start + 2 > 23) return; // terlalu dekat tengah malam: lewati agar tes tidak flaky
+  A.social.queues = [Q({ start: `${hh(start)}:00`, end: `${hh(start + 2)}:00` })];
+  const j = mkJob(A, 'Menunggu sesi');
+  pub.onQcReady(j);
   pub.tick();
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(calls(), 0, 'belum waktunya tayang, tidak ada upload');
+  assert.equal(j.publish.status, 'queued');
+  assert.equal(calls(), 0);
+  assert.ok(j.publish.etaAt > Date.now());
+});
+
+test('antrean tanggal menampung sebanyak slotnya, lalu terhapus setelah tugasnya selesai', async () => {
+  const { pub, mkDiv, mkJob, connect, until } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+  A.social.queues = [Q({ id: 'dd22ee', start: '00:00', end: '23:59', repeat: 'date', date: today, slots: 1 })];
+  const [j1, j2] = [mkJob(A, '1'), mkJob(A, '2')];
+  pub.onQcReady(j1);
+  pub.onQcReady(j2);
+  assert.equal(j1.publish.queueId, 'dd22ee');
+  assert.equal(j2.publish.status, 'held', 'antrean tanggal 1 slot sudah penuh: video kedua menunggu di rak');
+  assert.equal(j2.publish.queueId, undefined);
+  pub.tick();
+  assert.equal(j1.publish.status, 'uploading');
+  assert.equal(A.social.queues.length, 1, 'antrean masih ada selama upload berjalan');
+  await until(() => j1.publish.status === 'published');
+  await until(() => A.social.queues.length === 0); // slot terpakai dan upload beres: antrean terhapus
+  assert.equal(j2.publish.status, 'held', 'video di rak tidak diunggah otomatis');
+  assert.throws(() => pub.assign(j2.id, 'dd22ee'), /tidak ditemukan/);
+});
+
+test('menghapus antrean mengembalikan semua videonya ke rak, tidak diunggah otomatis', async () => {
+  const { pub, mkDiv, mkJob, connect, calls } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  A.social.queues = [Q({ id: 'aa11bb', start: '00:00', end: '00:01' }), Q({ id: 'bb22cc', start: '00:00', end: '00:01' })];
+  const [a, b, c] = [mkJob(A, 'a'), mkJob(A, 'b'), mkJob(A, 'c')];
+  [a, b, c].forEach((j) => pub.onQcReady(j));
+  assert.deepEqual([a, b, c].map((j) => j.publish.status), ['queued', 'queued', 'queued']);
+  const inFirst = [a, b, c].filter((j) => j.publish.queueId === 'aa11bb');
+  const inSecond = [a, b, c].filter((j) => j.publish.queueId === 'bb22cc');
+  assert.equal(inFirst.length + inSecond.length, 3);
+  pub.removeQueue(A.id, 'aa11bb');
+  assert.deepEqual(A.social.queues.map((q) => q.id), ['bb22cc']);
+  for (const j of inFirst) assert.equal(j.publish.status, 'held', 'kembali ke rak');
+  for (const j of inSecond) assert.equal(j.publish.status, 'queued', 'antrean lain tidak tersentuh');
+  pub.removeQueue(A.id, 'bb22cc');
+  assert.deepEqual([a, b, c].map((j) => j.publish.status), ['held', 'held', 'held'], 'antrean terakhir dihapus: semua ke rak');
+  pub.tick();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(calls(), 0);
+  assert.throws(() => pub.removeQueue(A.id, 'bb22cc'), /tidak ditemukan/);
+});
+
+test('hapus lewat saveSocial juga mengembalikan video ke rak', () => {
+  const { pub, mkDiv, mkJob } = setup();
+  const A = mkDiv('Sains');
+  A.social.queues = [Q({ start: '00:00', end: '00:01' })];
+  const j = mkJob(A, 'Menunggu');
+  pub.onQcReady(j);
+  assert.equal(j.publish.status, 'queued');
+  pub.saveSocial(A.id, { queues: [] });
+  assert.equal(j.publish.status, 'held');
+});
+
+test('keluarkan video dari antrean (x) dan masukkan dari rak ke antrean pilihan', () => {
+  const { pub, mkDiv, mkJob } = setup();
+  const A = mkDiv('Sains');
+  A.social.queues = [Q({ id: 'aa11bb', start: '00:00', end: '00:01' }), Q({ id: 'bb22cc', start: '00:00', end: '00:01' })];
+  const j = mkJob(A, 'Pindah');
+  pub.onQcReady(j);
+  const first = j.publish.queueId;
+  pub.unqueue(j.id);
+  assert.equal(j.publish.status, 'held');
+  assert.equal(j.publish.queueId, undefined);
+  assert.throws(() => pub.unqueue(j.id), /tidak sedang menunggu/);
+  const other = first === 'aa11bb' ? 'bb22cc' : 'aa11bb';
+  pub.assign(j.id, other);
+  assert.equal(j.publish.status, 'queued');
+  assert.equal(j.publish.queueId, other);
+  pub.assign(j.id, first); // pindah antrean
+  assert.equal(j.publish.queueId, first);
+  assert.throws(() => pub.assign(j.id, 'ffffff'), /tidak ditemukan/);
+});
+
+test('video baru memilih antrean yang paling cepat mengunggah', () => {
+  const { pub, mkDiv, mkJob } = setup();
+  const A = mkDiv('Sains');
+  // Antrean pertama sudah punya satu video menunggu (1 slot per hari); yang kedua masih kosong.
+  A.social.queues = [Q({ id: 'aa11bb', start: '00:00', end: '23:59' }), Q({ id: 'bb22cc', start: '00:00', end: '23:59' })];
+  const [x, y] = [mkJob(A, 'x'), mkJob(A, 'y')];
+  pub.onQcReady(x);
+  pub.onQcReady(y);
+  assert.notEqual(x.publish.queueId, y.publish.queueId, 'video kedua tidak menumpuk di antrean yang sama');
+});
+
+test('addQueue memeriksa antrean baru saja dan mengisi id', () => {
+  const { pub, mkDiv } = setup();
+  const A = mkDiv('Sains');
+  pub.addQueue(A.id, { start: '12:00', end: '15:00', repeat: 'daily', slots: 2 });
+  assert.equal(A.social.queues.length, 1);
+  assert.match(A.social.queues[0].id, /^[a-f0-9]{8}$/);
+  assert.throws(() => pub.addQueue(A.id, { start: '15:00', end: '12:00', repeat: 'daily', slots: 1 }), /setelah jam mulai/);
+  assert.throws(() => pub.addQueue(A.id, { start: '12:00', end: '15:00', repeat: 'date', date: '2020-01-01', slots: 1 }), /sudah lewat/);
+  assert.equal(A.social.queues.length, 1);
+});
+
+test('batal, tahan, dan masukkan lagi ke antrean', async () => {
+  const { pub, mkDiv, mkJob, connect, calls } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  A.social.queues = [Q({ start: '00:00', end: '00:01' })];
+  const j = mkJob(A, 'Dibatalkan');
+  pub.onQcReady(j);
+  pub.cancel(j.id);
+  assert.equal(j.publish.status, 'cancelled');
+  pub.tick();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(calls(), 0, 'yang dibatalkan tidak diunggah');
+  pub.requeue(j.id);
+  assert.equal(j.publish.status, 'queued');
+  assert.throws(() => pub.requeue(j.id), /tidak bisa dimasukkan/);
+});
+
+test('video lama yang menunggu persetujuan ditahan, tidak diunggah otomatis', async () => {
+  const { pub, mkDiv, mkJob, connect, store, orch, secrets, calls } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const j = mkJob(A, 'Lama');
+  pub.onQcReady(j);
+  Object.assign(j.publish, { status: 'waiting_approval', autoApproveAt: Date.now() - 1000, scheduledAt: 0 });
+  const old = mkJob(A, 'Ditolak');
+  pub.onQcReady(old);
+  old.publish.status = 'rejected';
+  delete A.social.tz; // data lama: zona waktu hanya ada di schedule
+  delete A.social.queues;
+  A.social.schedule = { tz: 'Asia/Makassar', slots: ['12:00'], days: [1], maxPerDay: 1 };
+  A.social.mode = 'manual';
+  const pub2 = new Publisher({ store, cfg: pub.cfg, orch, secrets, adapters: pub.adapters, autoStart: false });
+  assert.equal(j.publish.status, 'held');
+  assert.equal(j.publish.autoApproveAt, undefined);
+  assert.equal(old.publish.status, 'cancelled');
+  assert.equal(A.social.tz, 'Asia/Makassar', 'zona waktu lama dipertahankan');
+  assert.deepEqual(A.social.queues, []);
+  assert.equal(A.social.schedule, undefined);
+  assert.equal(A.social.mode, undefined);
+  pub2.tick();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(j.publish.status, 'held');
+  assert.equal(calls(), 0);
+  pub2.requeue(j.id);
+  assert.equal(j.publish.status, 'scheduled', 'dimasukkan lagi tanpa antrean: langsung terbit');
 });
 
 test('jeda darurat (semua & divisi) menghentikan upload baru', async () => {
@@ -158,9 +404,8 @@ test('jeda darurat (semua & divisi) menghentikan upload baru', async () => {
   const A = mkDiv('Sains');
   await connect(A);
   const j = mkJob(A, 'Jeda');
-  pub.onQcReady(j);
   pub.setPausedAll(true);
-  pub.publishNow(j.id);
+  pub.onQcReady(j);
   pub.tick();
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(calls(), 0);
@@ -178,7 +423,6 @@ test('restart saat upload tidak menghasilkan video ganda', async () => {
   await connect(A);
   const j = mkJob(A, 'Sudah tayang');
   pub.onQcReady(j);
-  pub.publishNow(j.id);
   // Seolah server mati tepat setelah platform menerima video: postId tersimpan, status masih "uploading".
   Object.assign(j.publish.targets.youtube, { status: 'uploading', postId: 'abc123', url: 'https://example.com/abc123' });
   j.publish.status = 'uploading';
@@ -199,7 +443,6 @@ test('akun belum terhubung → menunggu akun, bukan dicoba ulang terus', async (
   const A = mkDiv('Sains');
   const j = mkJob(A, 'Tanpa akun');
   pub.onQcReady(j);
-  pub.publishNow(j.id);
   await until(() => j.publish.targets.youtube.status === 'waiting_account');
   assert.equal(j.publish.targets.youtube.attempts, 0);
 });
@@ -208,12 +451,14 @@ test('QC "PERLU PERBAIKAN" tidak pernah masuk antrean; QC "SIAP" masuk', async (
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kd-orch-'));
   const store = new Store(dir);
   let qcText = 'STATUS: PERLU PERBAIKAN\n';
-  const outputs = { brainstorm: '01-ide.md', script: '02-script.md', production: 'final.mp4', review: '04-publikasi.md' };
+  const outputs = { brainstorm: '01-ide.md', script: '02-script.md', production: 'final.mp4', review: '04-publikasi.md', thumbnail: 'thumbnail-final.jpg' };
+  const ran = [];
   const runner = ({ stage, cwd }) => {
-    fs.writeFileSync(path.join(cwd, outputs[stage]), stage === 'review' ? `${qcText}\n## Judul YouTube\nJudul Uji\n` : '# Judul: Judul Uji\n');
+    ran.push(stage);
+    fs.writeFileSync(path.join(cwd, outputs[stage]), stage === 'review' ? `${qcText}\n## Judul YouTube\nJudul Uji\n` : stage === 'thumbnail' ? JPEG : '# Judul: Judul Uji\n');
     return { promise: Promise.resolve({ cost: 0 }), cancel() {} };
   };
-  const cfg = { dataDir: dir, maxTotalConcurrency: 2, lightConcurrency: 1, heavyConcurrency: 1, maxTurns: {}, timeoutsMin: { brainstorm: 1, script: 1, production: 1, review: 1 }, mockSocial: true, maxConcurrentUploads: 1, statsIntervalHours: 6 };
+  const cfg = { dataDir: dir, maxTotalConcurrency: 2, lightConcurrency: 1, heavyConcurrency: 1, maxTurns: {}, timeoutsMin: { brainstorm: 1, script: 1, production: 1, review: 1, thumbnail: 1 }, mockSocial: true, maxConcurrentUploads: 1, statsIntervalHours: 6 };
   const orch = new Orchestrator(store, cfg, runner);
   orch.makeThumbnail = () => {};
   const pub = new Publisher({ store, cfg, orch, secrets: new Secrets(path.join(dir, 's'), crypto.randomBytes(32)), adapters: { youtube: createMockAdapter({ id: 'youtube' }, { speed: 200, failRate: 0 }) }, autoStart: false });
@@ -231,11 +476,15 @@ test('QC "PERLU PERBAIKAN" tidak pernah masuk antrean; QC "SIAP" masuk', async (
     await waitDone(bad);
     assert.equal(bad.qc, 'perbaikan');
     assert.equal(bad.publish, undefined);
+    assert.ok(!ran.includes('thumbnail'), 'QC minta perbaikan: tahap Thumbnail dilewati');
+    assert.equal(bad.stageIndex, STAGES.length);
     qcText = 'STATUS: SIAP UPLOAD\n';
     const [good] = orch.createJobs(div.id, 'uji', 1);
     await waitDone(good);
     assert.equal(good.qc, 'siap');
-    assert.equal(good.publish.status, 'waiting_approval');
+    assert.deepEqual(ran.slice(-2), ['review', 'thumbnail'], 'Thumbnail dikerjakan setelah QC');
+    assert.ok(fs.existsSync(path.join(good.dir, 'thumbnail-final.jpg')));
+    assert.equal(good.publish.status, 'scheduled', 'tanpa antrean langsung terbit');
     assert.equal(good.publish.meta.youtube.title, 'Judul Uji');
     assert.equal(good.publish.metaSource, '04-publikasi.md', 'cadangan dipakai karena publikasi.json tidak ada');
   } finally {
@@ -246,12 +495,88 @@ test('QC "PERLU PERBAIKAN" tidak pernah masuk antrean; QC "SIAP" masuk', async (
   }
 });
 
+test('tahap Thumbnail gagal: video tetap lanjut ke Sosmed, dengan cadangan atau tanpa thumbnail', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kd-orch-'));
+  const store = new Store(dir);
+  const outputs = { brainstorm: '01-ide.md', script: '02-script.md', production: 'final.mp4', review: '04-publikasi.md' };
+  const runner = ({ stage, cwd }) => {
+    if (stage === 'thumbnail') return { promise: Promise.reject(new Error('sesi Claude putus')), cancel() {} };
+    fs.writeFileSync(path.join(cwd, outputs[stage]), stage === 'review' ? 'STATUS: SIAP UPLOAD\n\n## Judul YouTube\nJudul Uji\n' : '# Judul: Judul Uji\n');
+    return { promise: Promise.resolve({ cost: 0 }), cancel() {} };
+  };
+  const cfg = { dataDir: dir, maxTotalConcurrency: 2, lightConcurrency: 1, heavyConcurrency: 1, maxTurns: {}, timeoutsMin: {}, mockSocial: true, maxConcurrentUploads: 0, statsIntervalHours: 6 };
+  const orch = new Orchestrator(store, cfg, runner);
+  orch.makeThumbnail = () => {};
+  const pub = new Publisher({ store, cfg, orch, secrets: new Secrets(path.join(dir, 's'), crypto.randomBytes(32)), adapters: { youtube: createMockAdapter({ id: 'youtube' }, { speed: 200, failRate: 0 }) }, autoStart: false });
+  const div = orch.createDivision({ name: 'Uji', niche: 'uji', format: '9:16' });
+  div.social.targets = ['youtube'];
+  try {
+    const [job] = orch.createJobs(div.id, 'uji', 1);
+    const t0 = Date.now();
+    while (job.status !== 'done') {
+      if (Date.now() - t0 > 5000) throw new Error(`job macet di status ${job.status}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(job.stages.thumbnail.status, 'done', 'kegagalan Claude tidak menahan job');
+    assert.ok(job.publish, 'tetap masuk meja Sosmed');
+    assert.ok((job.log || []).some((l) => /Desainer Thumbnail gagal/.test(l.text || l)));
+  } finally {
+    clearInterval(orch._tick);
+    clearInterval(orch._flush);
+    pub.stop();
+    store.flush();
+  }
+});
+
+test('thumbnail dari tahap Thumbnail dikirim ke adaptor dan dipasang setelah tayang', async () => {
+  const { pub, mkDiv, mkJob, connect, until, store } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const adapter = pub.adapters.youtube;
+  const seen = { publish: null, thumb: null };
+  const realPublish = adapter.publish;
+  adapter.publish = (o) => ((seen.publish = o.thumbnailPath), realPublish(o));
+  adapter.setThumbnail = async (o) => ((seen.thumb = o), { ok: true });
+  const j = mkJob(A, 'Dengan thumbnail');
+  fs.writeFileSync(path.join(j.dir, 'thumbnail-final.jpg'), JPEG);
+  const k = mkJob(A, 'Tanpa thumbnail');
+  pub.onQcReady(j);
+  await until(() => j.publish.status === 'published');
+  assert.equal(seen.publish, path.join(j.dir, 'thumbnail-final.jpg'));
+  assert.equal(seen.thumb.postId, j.publish.targets.youtube.postId);
+  assert.equal(j.publish.targets.youtube.thumbnail.status, 'set');
+  seen.publish = 'x';
+  seen.thumb = null;
+  pub.onQcReady(k);
+  await until(() => k.publish.status === 'published');
+  assert.equal(seen.publish, null, 'tanpa berkas thumbnail, tidak ada yang dikirim');
+  assert.equal(seen.thumb, null);
+  assert.equal(k.publish.targets.youtube.thumbnail, undefined);
+  void store;
+});
+
+test('thumbnail gagal dipasang: video tetap tayang dan kegagalan tercatat', async () => {
+  const { pub, mkDiv, mkJob, connect, until } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  pub.adapters.youtube.setThumbnail = async () => {
+    throw new Error('YouTube thumbnails.set: 403 forbidden');
+  };
+  const j = mkJob(A, 'Kanal belum terverifikasi');
+  fs.writeFileSync(path.join(j.dir, 'thumbnail-final.jpg'), JPEG);
+  pub.onQcReady(j);
+  await until(() => j.publish.status === 'published');
+  assert.equal(j.publish.targets.youtube.status, 'done');
+  assert.equal(j.publish.targets.youtube.thumbnail.status, 'failed');
+  assert.match(j.publish.targets.youtube.thumbnail.error, /403/);
+});
+
 test('video yang sudah selesai bisa dikirim ke meja Sosmed sekali saja', () => {
   const { pub, mkDiv, mkJob } = setup();
   const A = mkDiv('Sains');
   const j = mkJob(A, 'Video lama');
   pub.enqueue(j.id);
-  assert.equal(j.publish.status, 'waiting_approval');
+  assert.equal(j.publish.status, 'scheduled');
   assert.throws(() => pub.enqueue(j.id), /sudah ada/);
   const B = mkDiv('Tanpa sosmed');
   B.social.targets = [];

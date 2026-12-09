@@ -76,7 +76,7 @@
       switchTab('command');
       office.focusDivision(id);
     },
-    onSelectStaff: (divisionId, stage) => (stage === 4 ? openSocial(divisionId, { staff: true, view: 'queue' }) : openStaff(divisionId, stage)),
+    onSelectStaff: (divisionId, stage) => (stage === S.stages.length ? openSocial(divisionId, { staff: true, view: 'queue' }) : openStaff(divisionId, stage)),
     onSelectShelf: (divisionId) => openShelf(divisionId),
     onSelectExternal: () => openExternal(),
     onSelectCeo: () => {
@@ -928,10 +928,9 @@
   }, 1000);
 
   // ---------- Manajer Sosmed ----------
-  const PUB_LABEL = { waiting_approval: 'Menunggu persetujuan', scheduled: 'Terjadwal', uploading: 'Mengunggah', published: 'Tayang', partial: 'Tayang sebagian', failed: 'Gagal', rejected: 'Ditolak', cancelled: 'Dibatalkan' };
-  const PUB_PILL = { waiting_approval: 'queued', scheduled: 'queued', uploading: 'running', published: 'done', partial: 'error', failed: 'error', rejected: 'cancelled', cancelled: 'cancelled' };
+  const PUB_LABEL = { queued: 'Dalam antrean', held: 'Di rak', scheduled: 'Diterbitkan', uploading: 'Mengunggah', published: 'Tayang', partial: 'Tayang sebagian', failed: 'Gagal', cancelled: 'Dibatalkan' };
+  const PUB_PILL = { queued: 'queued', held: 'error', scheduled: 'running', uploading: 'running', published: 'done', partial: 'error', failed: 'error', cancelled: 'cancelled' };
   const TARGET_LABEL = { pending: 'menunggu giliran', uploading: 'mengunggah', done: 'tayang', error: 'gagal, akan dicoba lagi', failed: 'gagal', waiting_account: 'menunggu akun dihubungkan' };
-  const DAY_NAMES = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
   const fmtViews = (n) => new Intl.NumberFormat('id-ID', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
   const platformsInfo = () => (S.social && S.social.platforms) || [];
   const pInfo = (id) => platformsInfo().find((p) => p.id === id) || { id, name: id, emoji: '📤' };
@@ -946,12 +945,9 @@
   const viewsOf = (j) => (j.publish ? Object.values(j.publish.stats || {}).reduce((a, s) => a + (s.views || 0), 0) : 0);
   const socialJobs = (divId) => jobsSorted().filter((j) => j.divisionId === divId && j.publish);
   const pausedAll = () => !!(S.settings && S.settings.social && S.settings.social.pausedAll);
-  const tzOf = (d) => (d && d.social && d.social.schedule && d.social.schedule.tz) || 'Asia/Jakarta';
+  const tzOf = (d) => (d && d.social && d.social.tz) || 'Asia/Jakarta';
   const fmtAt = (t, d) => new Date(t).toLocaleString('id-ID', { timeZone: tzOf(d), weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const toLocalInput = (t) => {
-    const d = new Date(t);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  };
+  const queueLabel = (q) => `${q.start} sampai ${q.end} · ${q.repeat === 'daily' ? 'Setiap hari' : new Date(`${q.date}T12:00:00Z`).toLocaleDateString('id-ID', { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })} · ${q.slots} slot`;
 
   function openSocial(divisionId, o = {}) {
     if (S.selectedJob) closeJob();
@@ -963,7 +959,7 @@
     S.sosmed.formFor = null;
     $('socMsg').textContent = o.msg || '';
     switchTab('social');
-    office.selectStaff(o.staff && d ? `${d.id}:4` : null);
+    office.selectStaff(o.staff && d ? `${d.id}:${S.stages.length}` : null);
     if (d) office.focusDivision(d.id);
   }
   async function pubAction(job, act, body = {}, okMsg, msgId = 'socMsg') {
@@ -1005,12 +1001,12 @@
   }
 
   function renderSocialDot() {
-    const waiting = [...S.jobs.values()].filter((j) => j.publish && j.publish.status === 'waiting_approval').length;
+    const held = [...S.jobs.values()].filter((j) => j.publish && j.publish.status === 'held').length;
     const failed = [...S.jobs.values()].filter((j) => j.publish && j.publish.status === 'failed').length;
     const dot = $('socialDot');
-    dot.classList.toggle('hidden', !waiting && !failed && !pausedAll());
+    dot.classList.toggle('hidden', !held && !failed && !pausedAll());
     dot.classList.toggle('bad', !!failed || pausedAll());
-    dot.title = `${waiting} menunggu persetujuan${failed ? ` · ${failed} gagal` : ''}${pausedAll() ? ' · semua dijeda' : ''}`;
+    dot.title = `${held ? `${held} video di rak, belum masuk antrean` : 'Sosmed'}${failed ? ` · ${failed} gagal` : ''}${pausedAll() ? ' · semua dijeda' : ''}`;
   }
 
   // Ringkasan + jeda darurat di Ruang CEO.
@@ -1024,7 +1020,7 @@
       const acc = (d.social && d.social.accounts) || {};
       const accErr = Object.values(acc).some((a) => a && a.error);
       const targets = (d.social && d.social.targets) || [];
-      return el('div', { class: 'item', onclick: () => (n('waiting_approval') || !targets.length ? openSocial(d.id, { view: targets.length ? 'queue' : 'settings' }) : openShelf(d.id)) }, [
+      return el('div', { class: 'item', onclick: () => (n('held') || !targets.length ? openSocial(d.id, { view: targets.length ? 'queue' : 'settings' }) : openShelf(d.id)) }, [
         el('div', { class: 'item-head' }, [
           el('span', { class: 'dot', style: `background:${d.color}` }),
           el('span', { class: 'item-title', text: d.name }),
@@ -1033,8 +1029,8 @@
         ]),
         targets.length
           ? el('div', { class: 'facts' }, [
-              el('span', {}, [el('b', { text: String(n('waiting_approval')) }), ' menunggu']),
-              el('span', {}, [el('b', { text: String(n('scheduled')) }), ' terjadwal']),
+              el('span', {}, [el('b', { text: String(n('queued')) }), ' di antrean']),
+              el('span', {}, [el('b', { text: String(n('scheduled') + n('uploading')) }), ' diterbitkan']),
               el('span', {}, [el('b', { text: String(todayPub) }), ' tayang hari ini']),
               n('failed') ? el('span', { class: 'bad' }, [el('b', { text: String(n('failed')) }), ' gagal']) : null,
             ])
@@ -1087,9 +1083,11 @@
 
     // Kepala: Manajer Sosmed divisi ini
     const js = socialJobs(d.id);
-    const waiting = js.filter((j) => j.publish.status === 'waiting_approval');
+    const waiting = js.filter((j) => j.publish.status === 'queued');
+    const held = js.filter((j) => j.publish.status === 'held');
     const uploading = js.find((j) => j.publish.status === 'uploading');
-    const status = pausedAll() ? 'Semua sosmed sedang dijeda dari Ruang CEO.' : social.paused ? 'Sosmed divisi ini sedang dijeda.' : uploading ? `Sedang mengunggah “${uploading.title || uploading.topic || 'video'}”.` : waiting.length ? `${waiting.length} video menunggu persetujuanmu.` : (social.targets || []).length ? 'Siap. Video yang lolos QC akan masuk meja ini.' : 'Belum ada platform tujuan. Atur di tab Akun & Pengaturan.';
+    const hasQueue = (social.queues || []).length > 0;
+    const status = pausedAll() ? 'Semua sosmed sedang dijeda dari Ruang CEO.' : social.paused ? 'Sosmed divisi ini sedang dijeda.' : uploading ? `Sedang mengunggah “${uploading.title || uploading.topic || 'video'}”.` : held.length ? `${held.length} video di rak, belum masuk antrean.` : waiting.length ? `${waiting.length} video di antrean.` : (social.targets || []).length ? (hasQueue ? 'Siap. Video yang lolos QC masuk antrean terjadwal.' : 'Siap. Tanpa antrean, video yang lolos QC langsung terbit.') : 'Belum ada platform tujuan. Atur di tab Akun & Pengaturan.';
     const warn = connectionWarning(d);
     $('socHead').replaceChildren(
       el('div', { class: 'staff-avatar', style: 'background:#8b5cf633;border:2px solid #8b5cf6', text: '🎧' }),
@@ -1098,15 +1096,6 @@
         el('div', { class: 'muted small', text: `${status}${S.social && S.social.mock ? ' (mode simulasi: upload tiruan)' : ''}` }),
         el('div', { class: 'small', text: `Kanal tujuan: ${chanLabel(d)}` }),
         el('div', { class: 'row', style: 'margin-top:6px' }, [
-          waiting.length ? el('button', { class: 'btn small primary', text: `Setujui semua (${waiting.length})`, onclick: async () => {
-            if (!confirm(`Setujui ${waiting.length} video dan jadwalkan ke slot berikutnya?`)) return;
-            try {
-              const r = await api(`/api/divisions/${d.id}/social/approveall`, { method: 'POST', body: {} });
-              $('socMsg').textContent = `${r.approved} video dijadwalkan.`;
-            } catch (err) {
-              $('socMsg').textContent = `Gagal: ${err.message}`;
-            }
-          } }) : null,
           el('button', { class: `btn small ${social.paused ? '' : 'ghost'}`, text: social.paused ? '▶ Lanjutkan sosmed divisi' : '⏸ Jeda sosmed divisi', onclick: () => saveSocial(d, { paused: !social.paused }, social.paused ? '▶ Sosmed divisi dilanjutkan.' : '⏸ Sosmed divisi dijeda.') }),
           el('button', { class: 'btn small ghost', text: 'Rak video', title: 'Semua video divisi ini, hasil & analitiknya', onclick: () => openShelf(d.id) }),
         ]),
@@ -1167,63 +1156,126 @@
     return f ? el('img', { class: cls, src: `/api/jobs/${j.id}/files/thumbnail.jpg?v=${Math.round(f.mtime)}`, alt: '', loading: 'lazy' }) : el('div', { class: `${cls} empty-thumb`, text: 'Tanpa gambar' });
   }
 
+  // Form tambah antrean dibangun sekali per divisi supaya isiannya tidak hilang saat layar diperbarui.
+  function buildQueueForm(d) {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: tzOf(d) });
+    const qStart = el('input', { type: 'time', value: '12:00', required: '' });
+    const qEnd = el('input', { type: 'time', value: '15:00', required: '' });
+    const qSlots = el('input', { type: 'number', min: '1', max: '20', value: '1', required: '' });
+    const qDate = el('input', { type: 'date', value: today, min: today });
+    const qDaily = el('input', { type: 'radio', name: `qrepeat-${d.id}`, value: 'daily', checked: '' });
+    const qOnce = el('input', { type: 'radio', name: `qrepeat-${d.id}`, value: 'date' });
+    const dateBox = el('label', { class: 'hidden' }, ['Tanggal', qDate]);
+    const sync = () => dateBox.classList.toggle('hidden', !qOnce.checked);
+    [qDaily, qOnce].forEach((r) => (r.onchange = sync));
+    const msg = el('div', { class: 'small error' });
+    const form = el('form', { class: 'qadd' }, [
+      el('h4', { text: 'Tambah antrean' }),
+      el('div', { class: 'muted small', text: 'Tanpa antrean, video yang lolos QC langsung terbit. Slot membatasi berapa video yang diunggah per sesi; jumlah video yang menunggu tidak dibatasi.' }),
+      el('div', { class: 'row qfields' }, [el('label', {}, ['Jam mulai', qStart]), el('label', {}, ['Jam selesai', qEnd]), el('label', {}, ['Slot per sesi', qSlots])]),
+      el('div', { class: 'checks' }, [el('label', { class: 'check' }, [qDaily, ' Setiap hari']), el('label', { class: 'check' }, [qOnce, ' Tanggal tertentu']), dateBox]),
+      el('div', { class: 'row' }, [el('button', { class: 'btn small primary', type: 'submit', text: 'Tambah antrean' })]),
+      msg,
+    ]);
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      msg.textContent = '';
+      if (!qStart.value || !qEnd.value || qStart.value >= qEnd.value) return (msg.textContent = 'Jam selesai harus setelah jam mulai.');
+      if (qOnce.checked && !qDate.value) return (msg.textContent = 'Pilih tanggalnya.');
+      const slots = parseInt(qSlots.value, 10);
+      if (!(slots >= 1 && slots <= 20)) return (msg.textContent = 'Slot per sesi harus 1 sampai 20.');
+      try {
+        const div = await api(`/api/divisions/${d.id}/social/queues`, { method: 'POST', body: { start: qStart.value, end: qEnd.value, repeat: qOnce.checked ? 'date' : 'daily', date: qOnce.checked ? qDate.value : null, slots } });
+        const i = S.divisions.findIndex((x) => x.id === div.id);
+        if (i >= 0) S.divisions[i] = div;
+        $('socMsg').textContent = 'Antrean ditambahkan.';
+        renderSocial();
+        office.setData(S.divisions, jobsSorted(), false, S.rules);
+      } catch (err) {
+        msg.textContent = `Gagal: ${err.message}`;
+      }
+    };
+    return form;
+  }
+
   function renderSocialQueue(d) {
     const box = $('socBody');
     const js = socialJobs(d.id);
-    const waiting = js.filter((j) => j.publish.status === 'waiting_approval').sort((a, b) => a.publish.createdAt - b.publish.createdAt);
+    const queues = (d.social && d.social.queues) || [];
+    const fifo = (a, b) => (a.publish.queuedAt || a.publish.createdAt) - (b.publish.queuedAt || b.publish.createdAt);
+    const waiting = js.filter((j) => j.publish.status === 'queued').sort(fifo);
+    const shelf = js.filter((j) => j.publish.status === 'held').sort(fifo);
     const failed = js.filter((j) => ['failed', 'partial'].includes(j.publish.status) && Object.values(j.publish.targets).some((t) => t.status === 'failed'));
-    const sched = js.filter((j) => ['scheduled', 'uploading'].includes(j.publish.status)).sort((a, b) => a.publish.scheduledAt - b.publish.scheduledAt);
-    const row = (j, actions) =>
+    const live = js.filter((j) => ['scheduled', 'uploading'].includes(j.publish.status)).sort((a, b) => a.publish.scheduledAt - b.publish.scheduledAt);
+    const titleOf = (j) => (j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul';
+    const row = (j, sub, actions) =>
       el('div', { class: 'qrow' }, [
         thumbEl(j, 'qthumb'),
-        el('div', { class: 'qinfo', onclick: () => ((S.sosmed.jobId = j.id), renderSocial()) }, [
-          el('div', { class: 'item-title', text: (j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul' }),
-          el('div', { class: 'muted small', text: j.publish.status === 'waiting_approval' ? (j.publish.autoApproveAt ? `Terbit otomatis ${fmtAt(j.publish.autoApproveAt, d)} jika tidak ditolak` : `Lolos QC ${fmtTime(j.publish.createdAt)}`) : j.publish.error || Object.values(j.publish.targets).map((t) => t.error).filter(Boolean)[0] || (j.publish.scheduledAt ? fmtAt(j.publish.scheduledAt, d) : '') }),
-        ]),
+        el('div', { class: 'qinfo', onclick: () => ((S.sosmed.jobId = j.id), renderSocial()) }, [el('div', { class: 'item-title', text: titleOf(j) }), el('div', { class: 'muted small', text: sub })]),
         el('div', { class: 'qact' }, actions),
       ]);
-    // Kalender 7 hari ke depan (zona waktu divisi)
-    const days = [];
-    const dayKeyOf = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: tzOf(d) });
-    for (let i = 0; i < 7; i++) {
-      const t = Date.now() + i * 86400000;
-      days.push({ key: dayKeyOf(t), label: i === 0 ? 'Hari ini' : i === 1 ? 'Besok' : new Date(t).toLocaleDateString('id-ID', { timeZone: tzOf(d), weekday: 'long', day: '2-digit', month: 'short' }), t });
-    }
-    const schedule = (d.social && d.social.schedule) || {};
-    const cal = days.map((day) => {
-      const items = sched.filter((j) => dayKeyOf(j.publish.scheduledAt) === day.key);
-      const dow = new Date(new Date(day.t).toLocaleString('en-US', { timeZone: tzOf(d) })).getDay();
-      const active = (schedule.days || []).includes(dow);
-      return el('div', { class: `calday ${active ? '' : 'off'}` }, [
-        el('div', { class: 'calhead' }, [el('b', { text: day.label }), el('span', { class: 'muted small', text: active ? `slot ${(schedule.slots || []).join(', ')} · maks ${schedule.maxPerDay}/hari` : 'libur' })]),
-        ...(items.length
-          ? items.map((j) =>
-              el('div', { class: 'calitem', onclick: () => ((S.sosmed.jobId = j.id), renderSocial()) }, [
-                el('span', { class: 'caltime', text: new Date(j.publish.scheduledAt).toLocaleTimeString('id-ID', { timeZone: tzOf(d), hour: '2-digit', minute: '2-digit' }) }),
-                el('span', { class: 'item-title', text: j.title || j.topic || 'Tanpa judul' }),
-                el('span', { class: `pill ${PUB_PILL[j.publish.status]}`, text: j.publish.status === 'uploading' ? 'mengunggah' : Object.keys(j.publish.targets).map((p) => pInfo(p).name).join(', ') }),
-              ]),
-            )
-          : [el('div', { class: 'muted small', text: '—' })]),
+    const nowBtn = (j) => el('button', { class: 'btn small', text: 'Terbitkan sekarang', title: 'Lewati antrean dan unggah sekarang', onclick: () => confirm('Unggah video ini sekarang, di luar antrean?') && pubAction(j, 'now', {}, 'Mulai diunggah.') });
+    const cancelBtn = (j) => el('button', { class: 'btn small quiet', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.') });
+    const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: tzOf(d) });
+    const usedIn = (q, key) => js.filter((j) => j.publish.session === `${q.id}:${key}` && !['cancelled', 'held', 'queued'].includes(j.publish.status)).length;
+    // Antrean tanggal menampung sebanyak slotnya; antrean harian tanpa batas.
+    const canTake = (q) => q.repeat === 'daily' || waiting.filter((j) => j.publish.queueId === q.id).length + usedIn(q, q.date) < q.slots;
+
+    // Kartu video di dalam kartu antrean, dengan tombol x bulat untuk mengembalikannya ke rak.
+    const videoCard = (j, q) =>
+      el('div', { class: 'vcard' }, [
+        el('div', { class: 'vthumb', role: 'button', tabindex: '0', 'aria-label': `Buka detail ${titleOf(j)}`, onclick: () => ((S.sosmed.jobId = j.id), renderSocial()), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); S.sosmed.jobId = j.id; renderSocial(); } } }, [thumbEl(j, 'thumb')]),
+        el('button', { type: 'button', class: 'xbtn', title: 'Keluarkan dari antrean (kembali ke rak)', 'aria-label': `Keluarkan ${titleOf(j)} dari antrean`, text: '×', onclick: () => pubAction(j, 'unqueue', {}, 'Video dikembalikan ke rak.') }),
+        el('div', { class: 'vtitle', title: titleOf(j), text: titleOf(j) }),
+        el('div', { class: 'muted small', text: j.publish.etaAt ? `Perkiraan ${fmtAt(j.publish.etaAt, d)}` : 'Menunggu sesi' }),
       ]);
-    });
-    const later = sched.filter((j) => !days.some((day) => day.key === dayKeyOf(j.publish.scheduledAt)));
-    box.replaceChildren(...[
-      el('h4', { text: `Menunggu persetujuan (${waiting.length})` }),
-      waiting.length
-        ? el('div', { class: 'list' }, waiting.map((j) => row(j, [
-            el('button', { class: 'btn small primary', text: 'Setujui', title: 'Jadwalkan di slot berikutnya', onclick: () => pubAction(j, 'approve', {}, 'Disetujui dan dijadwalkan.') }),
-            el('button', { class: 'btn small danger', text: 'Tolak', onclick: () => {
-              const reason = prompt('Alasan menolak (opsional):', '');
-              if (reason !== null) pubAction(j, 'reject', { reason }, 'Ditolak, tidak diunggah.');
-            } }),
-          ])))
-        : el('div', { class: 'muted small', text: (d.social && d.social.mode) === 'auto' ? 'Mode otomatis: video langsung dijadwalkan tanpa persetujuan.' : 'Tidak ada yang menunggu.' }),
+    const queueCard = (q) => {
+      const mine = waiting.filter((j) => j.publish.queueId === q.id);
+      const sessionToday = q.repeat === 'daily' || q.date === todayKey;
+      const pick = el('select', { 'aria-label': 'Pilih video dari rak' }, [el('option', { value: '', text: 'Pilih video dari rak…' }), ...shelf.map((j) => el('option', { value: j.id, text: titleOf(j) }))]);
+      const add = el('button', { type: 'button', class: 'btn small', text: 'Masukkan', onclick: () => {
+        const j = S.jobs.get(pick.value);
+        if (j) pubAction(j, 'assign', { queueId: q.id }, 'Video masuk antrean.');
+      } });
+      return el('div', { class: 'qcard' }, [
+        el('div', { class: 'qcard-head' }, [
+          el('div', { class: 'qcard-title' }, [
+            el('div', { class: 'item-title', text: `${q.start} sampai ${q.end}` }),
+            el('div', { class: 'muted small', text: `${q.repeat === 'daily' ? 'Setiap hari' : new Date(`${q.date}T12:00:00Z`).toLocaleDateString('id-ID', { timeZone: 'UTC', weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })} · ${q.slots} slot per sesi` }),
+            el('div', { class: 'muted small', text: `${sessionToday ? `Sesi hari ini: ${usedIn(q, todayKey)} dari ${q.slots} slot terpakai · ` : 'Belum dimulai · '}${mine.length} video menunggu` }),
+          ]),
+          el('button', { type: 'button', class: 'btn small quiet danger', text: 'Hapus antrean', onclick: () => confirm(mine.length ? `Hapus antrean ini? ${mine.length} video di dalamnya dikembalikan ke rak.` : 'Hapus antrean ini?') && api(`/api/divisions/${d.id}/social/queues/${q.id}`, { method: 'DELETE' }).then((div) => {
+            const i = S.divisions.findIndex((x) => x.id === div.id);
+            if (i >= 0) S.divisions[i] = div;
+            $('socMsg').textContent = mine.length ? `Antrean dihapus. ${mine.length} video kembali ke rak.` : 'Antrean dihapus.';
+            renderSocial();
+            office.setData(S.divisions, jobsSorted(), false, S.rules);
+          }).catch((err) => ($('socMsg').textContent = `Gagal: ${err.message}`)) }),
+        ]),
+        mine.length ? el('div', { class: 'qvids' }, mine.map((j) => videoCard(j, q))) : el('div', { class: 'muted small', text: shelf.length ? 'Antrean ini kosong. Pilih video dari rak di bawah, atau tunggu video baru lolos QC.' : 'Antrean ini kosong. Video baru yang lolos QC akan masuk otomatis.' }),
+        shelf.length && canTake(q) ? el('div', { class: 'row qpick' }, [pick, add]) : !canTake(q) ? el('div', { class: 'muted small', text: 'Antrean ini sudah penuh.' }) : null,
+      ]);
+    };
+
+    // Kerangka dibuat sekali supaya form tidak tergantikan (isian dan fokus tetap) saat ada pembaruan.
+    let form = box.querySelector('form.qadd');
+    if (!form || box.dataset.qdiv !== d.id) {
+      form = buildQueueForm(d);
+      box.dataset.qdiv = d.id;
+      box.replaceChildren(form, el('div', { class: 'qlist' }));
+    }
+    const listBox = box.querySelector('.qlist');
+    if (listBox.contains(document.activeElement) && /SELECT/.test(document.activeElement.tagName)) return; // pilihan dari rak sedang dibuka
+    listBox.replaceChildren(...[
+      el('h4', { text: `Antrean (${queues.length})` }),
+      queues.length ? el('div', { class: 'qcards' }, queues.map(queueCard)) : el('div', { class: 'muted small', text: 'Belum ada antrean, jadi video yang lolos QC langsung diterbitkan. Isi form di atas untuk menjadwalkan.' }),
+      shelf.length ? el('h4', { text: `Di rak, belum masuk antrean (${shelf.length})` }) : null,
+      shelf.length ? el('div', { class: 'muted small', text: 'Video ini tidak diunggah otomatis. Masukkan ke antrean, terbitkan sekarang, atau batalkan.' }) : null,
+      shelf.length ? el('div', { class: 'list' }, shelf.map((j) => row(j, `Lolos QC ${fmtTime(j.publish.createdAt)}`, [nowBtn(j), queues.length ? el('button', { class: 'btn small', text: 'Masukkan antrean', onclick: () => pubAction(j, 'requeue', {}, 'Masuk antrean.') }) : null, cancelBtn(j)]))) : null,
+      live.length ? el('h4', { text: `Sedang diterbitkan (${live.length})` }) : null,
+      live.length ? el('div', { class: 'list' }, live.map((j) => row(j, j.publish.status === 'uploading' ? 'Mengunggah' : j.publish.scheduledAt > Date.now() ? `Dijadwalkan ${fmtAt(j.publish.scheduledAt, d)}` : 'Menunggu giliran unggah', [cancelBtn(j)]))) : null,
       failed.length ? el('h4', { text: `Gagal (${failed.length})` }) : null,
-      failed.length ? el('div', { class: 'list' }, failed.map((j) => row(j, [el('button', { class: 'btn small primary', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.') })]))) : null,
-      el('h4', { text: 'Kalender 7 hari ke depan' }),
-      el('div', { class: 'cal' }, cal),
-      later.length ? el('div', { class: 'muted small', text: `+ ${later.length} video terjadwal lebih dari 7 hari lagi.` }) : null,
+      failed.length ? el('div', { class: 'list' }, failed.map((j) => row(j, j.publish.error || Object.values(j.publish.targets).map((t) => t.error).filter(Boolean)[0] || '', [el('button', { class: 'btn small primary', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.') })]))) : null,
     ].filter(Boolean));
   }
 
@@ -1240,28 +1292,13 @@
       video.src = `/api/jobs/${j.id}/files/final.mp4?v=${Math.round(mp4.mtime)}`;
     }
     const st = pub.status;
+    const hasMeta = Object.keys(pub.meta || {}).length > 0;
     const actions = el('div', { class: 'actionbar' }, [
-      st === 'waiting_approval' ? el('button', { class: 'btn small primary', text: 'Setujui (slot berikutnya)', onclick: () => pubAction(j, 'approve', {}, 'Disetujui dan dijadwalkan.') }) : null,
-      ['waiting_approval', 'scheduled', 'failed', 'partial', 'rejected', 'cancelled'].includes(st) && Object.keys(pub.meta || {}).length ? el('button', { class: 'btn small', text: 'Terbitkan sekarang', onclick: () => confirm('Unggah video ini sekarang?') && pubAction(j, 'now', {}, 'Masuk antrean upload sekarang.') }) : null,
+      ['queued', 'held', 'scheduled', 'failed', 'partial', 'cancelled'].includes(st) && hasMeta ? el('button', { class: 'btn small primary', text: 'Terbitkan sekarang', onclick: () => confirm('Unggah video ini sekarang, di luar antrean?') && pubAction(j, 'now', {}, 'Mulai diunggah.') }) : null,
+      ['held', 'cancelled', 'failed'].includes(st) && hasMeta ? el('button', { class: 'btn small', text: 'Masukkan antrean', onclick: () => pubAction(j, 'requeue', {}, 'Dimasukkan kembali.') }) : null,
       ['failed', 'partial'].includes(st) || Object.values(pub.targets).some((t) => ['failed', 'waiting_account'].includes(t.status)) ? el('button', { class: 'btn small', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.') }) : null,
-      ['waiting_approval', 'scheduled', 'failed'].includes(st) ? el('button', { class: 'btn small quiet danger push', text: 'Tolak', onclick: () => {
-        const reason = prompt('Alasan menolak (opsional):', '');
-        if (reason !== null) pubAction(j, 'reject', { reason }, 'Ditolak.');
-      } }) : null,
-      ['waiting_approval', 'scheduled', 'failed'].includes(st) ? el('button', { class: 'btn small quiet', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.') }) : null,
+      ['queued', 'held', 'scheduled', 'failed'].includes(st) ? el('button', { class: 'btn small quiet danger push', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.') }) : null,
     ]);
-    // Jadwal ulang
-    const when = el('input', { type: 'datetime-local', value: toLocalInput(pub.scheduledAt && pub.scheduledAt > Date.now() ? pub.scheduledAt : Date.now() + 3600e3) });
-    const reschedule = ['waiting_approval', 'scheduled'].includes(st)
-      ? el('div', { class: 'row' }, [
-          when,
-          el('button', { class: 'btn small', style: 'flex:0 0 auto', text: st === 'scheduled' ? 'Jadwal ulang' : 'Setujui di jam ini', onclick: () => {
-            const t = new Date(when.value).getTime();
-            if (!t) return ($('socMsg').textContent = 'Isi tanggal dan jam dulu.');
-            pubAction(j, st === 'scheduled' ? 'reschedule' : 'approve', { scheduledAt: t }, 'Jadwal disimpan.');
-          } }),
-        ])
-      : null;
     const targets = Object.entries(pub.targets).map(([p, t]) => {
       const s = pub.stats[p] || {};
       return el('div', { class: 'ptarget' }, [
@@ -1272,6 +1309,8 @@
         ]),
         t.status === 'uploading' ? el('div', { class: 'bar' }, [el('div', { class: 'fill', style: `width:${Math.round((t.progress || 0) * 100)}%` })]) : null,
         t.error ? el('div', { class: 'small error', text: t.error }) : null,
+        t.thumbnail && t.thumbnail.status === 'set' ? el('div', { class: 'muted small', text: 'Thumbnail kustom terpasang.' }) : null,
+        t.thumbnail && t.thumbnail.status === 'failed' ? el('div', { class: 'muted small', text: `Video tayang, tetapi thumbnail kustom belum terpasang: ${t.thumbnail.error}` }) : null,
         t.status === 'error' && t.nextTryAt ? el('div', { class: 'muted small', text: `Percobaan ${t.attempts} gagal; dicoba lagi ${fmtTime(t.nextTryAt)}.` }) : null,
         t.status === 'done' ? el('div', { class: 'facts' }, [el('span', {}, [el('b', { text: fmtViews(s.views) }), ' views']), el('span', {}, [el('b', { text: fmtViews(s.likes) }), ' suka']), el('span', {}, [el('b', { text: fmtViews(s.comments) }), ' komentar']), el('span', { text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' })]) : null,
         t.status === 'done' ? sparkline(s.history) : null,
@@ -1310,15 +1349,24 @@
       return;
     }
     box.dataset.jobId = j.id;
+    // Thumbnail hasil tahap Thumbnail (Studio), dipakai saat memposting.
+    const thumbFile = (j.files || []).find((f) => f.name === 'thumbnail-final.jpg' && f.size > 0);
+    const vertical = d.format !== '16:9';
+    const thumbBlock = thumbFile
+      ? el('div', { class: 'ptarget' }, [
+          el('div', { class: 'item-head' }, [el('b', { text: 'Thumbnail' }), el('a', { class: 'btn small ghost', href: `/api/jobs/${j.id}/files/thumbnail-final.jpg?download=1`, text: 'Unduh' })]),
+          el('img', { class: 'thumbfinal', src: `/api/jobs/${j.id}/files/thumbnail-final.jpg?v=${Math.round(thumbFile.mtime)}`, alt: `Thumbnail ${(pub.meta.youtube && pub.meta.youtube.title) || j.title || 'video'}`, width: vertical ? '124' : '320', height: vertical ? '220' : '180', loading: 'lazy' }),
+        ])
+      : null;
     box.replaceChildren(
       el('div', { class: 'detail' }, [
         el('div', { class: 'row' }, [el('button', { class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Kembali ke daftar', onclick: () => ((S.sosmed.jobId = null), renderSocial()) }), el('button', { class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Lihat di Rak video', onclick: () => openShelf(d.id, j.id) })]),
         el('div', { class: 'item-head' }, [el('h3', { class: 'item-title', text: (pub.meta.youtube && pub.meta.youtube.title) || j.title || j.topic || 'Tanpa judul' }), el('span', { class: `pill ${PUB_PILL[st] || ''}`, text: PUB_LABEL[st] || st })]),
-        kv([['Jadwal', pub.scheduledAt ? `${fmtAt(pub.scheduledAt, d)} (${tzOf(d)})` : ''], ['Tayang', pub.publishedAt ? fmtAt(pub.publishedAt, d) : ''], ['Keputusan', pub.decidedBy ? ({ manual: 'CEO', semi: 'Otomatis (semi)', auto: 'Otomatis' }[pub.decidedBy] || pub.decidedBy) : ''], ['Alasan ditolak', pub.rejectReason || '']]),
+        kv([['Antrean', st === 'queued' ? (((d.social || {}).queues || []).filter((q) => q.id === pub.queueId).map(queueLabel)[0] || '') : ''], ['Perkiraan diunggah', st === 'queued' && pub.etaAt ? `${fmtAt(pub.etaAt, d)} (${tzOf(d)})` : ''], ['Mulai diunggah', pub.scheduledAt && !['queued', 'held', 'cancelled'].includes(st) ? `${fmtAt(pub.scheduledAt, d)} (${tzOf(d)})` : ''], ['Tayang', pub.publishedAt ? fmtAt(pub.publishedAt, d) : '']]),
         pub.error ? el('div', { class: 'activity', style: 'border-color:rgba(239,68,68,.6);color:#fecaca', text: pub.error }) : null,
         actions,
-        reschedule,
         video,
+        thumbBlock,
         el('div', { class: 'ptargets' }, targets),
         ...metaForms,
       ]),
@@ -1588,12 +1636,8 @@
     }
     S.sosmed.formFor = d.id;
 
-    const sch = social.schedule || {};
     const targets = social.targets || [];
     const tgtBoxes = platformsInfo().map((p) => el('label', { class: 'check' }, [el('input', { type: 'checkbox', name: 'target', value: p.id, checked: targets.includes(p.id) ? '' : undefined, disabled: p.available ? undefined : '' }), ` ${p.name}${p.available ? '' : ' (segera)'}`]));
-    const dayBoxes = [1, 2, 3, 4, 5, 6, 0].map((n) => el('label', { class: 'check' }, [el('input', { type: 'checkbox', name: 'day', value: String(n), checked: (sch.days || []).includes(n) ? '' : undefined }), ` ${DAY_NAMES[n]}`]));
-    const modeSel = el('select', { name: 'mode' }, [['manual', 'Manual: setiap video harus disetujui'], ['semi', 'Semi: terbit otomatis jika tidak ditolak'], ['auto', 'Otomatis: langsung dijadwalkan']].map(([v, t]) => el('option', { value: v, text: t, selected: social.mode === v ? '' : undefined })));
-    const semiH = el('input', { type: 'number', name: 'semi', min: '0.5', max: '168', step: '0.5', value: String(social.semiDelayHours || 6) });
     const visSel = el('select', { name: 'vis' }, [['public', 'Publik'], ['unlisted', 'Tidak publik (unlisted)'], ['private', 'Privat']].map(([v, t]) => el('option', { value: v, text: t, selected: ((social.visibility || {}).youtube || 'public') === v ? '' : undefined })));
     const kids = el('input', { type: 'checkbox', name: 'kids', checked: social.madeForKids ? '' : undefined });
     const ai = el('input', { type: 'checkbox', name: 'ai', checked: social.aiLabel !== false ? '' : undefined });
@@ -1603,16 +1647,9 @@
     const form = el('form', { class: 'form socform' }, [
       el('h4', { text: 'Platform tujuan' }),
       el('div', { class: 'checks' }, tgtBoxes),
-      el('h4', { text: 'Jadwal tayang' }),
-      el('div', { class: 'row' }, [
-        el('label', {}, ['Jam tayang ', el('span', { class: 'muted', text: '(pisahkan koma)' }), el('input', { name: 'slots', value: (sch.slots || []).join(', '), placeholder: '12:00, 19:00' })]),
-        el('label', {}, ['Maks/hari', el('input', { type: 'number', name: 'max', min: '1', max: '20', value: String(sch.maxPerDay || 2) })]),
-      ]),
-      el('div', { class: 'checks' }, dayBoxes),
-      el('label', {}, ['Zona waktu', el('input', { name: 'tz', value: sch.tz || 'Asia/Jakarta', list: 'tzList' }), el('datalist', { id: 'tzList' }, ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC', 'America/New_York', 'Europe/London'].map((z) => el('option', { value: z })))]),
-      el('h4', { text: 'Persetujuan' }),
-      modeSel,
-      el('label', {}, ['Mode semi: terbit otomatis setelah (jam)', semiH]),
+      el('h4', { text: 'Zona waktu antrean' }),
+      el('div', { class: 'muted small', text: 'Antrean dibuat dan dikelola di tab Antrean. Jam antrean mengikuti zona waktu ini.' }),
+      el('label', {}, ['Zona waktu', el('input', { name: 'tz', value: social.tz || 'Asia/Jakarta', list: 'tzList' }), el('datalist', { id: 'tzList' }, ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC', 'America/New_York', 'Europe/London'].map((z) => el('option', { value: z })))]),
       el('h4', { text: 'Unggahan YouTube' }),
       el('label', {}, ['Visibilitas', visSel]),
       el('label', { class: 'check' }, [kids, ' Dibuat untuk anak-anak (made for kids)']),
@@ -1628,9 +1665,7 @@
       const f = form.elements;
       saveSocial(d, {
         targets: [...form.querySelectorAll('input[name=target]:checked')].map((x) => x.value),
-        schedule: { tz: f.tz.value.trim(), slots: f.slots.value.split(/[,\s]+/).filter(Boolean), days: [...form.querySelectorAll('input[name=day]:checked')].map((x) => Number(x.value)), maxPerDay: Number(f.max.value) },
-        mode: f.mode.value,
-        semiDelayHours: Number(f.semi.value),
+        tz: f.tz.value.trim(),
         visibility: { youtube: f.vis.value },
         madeForKids: f.kids.checked,
         aiLabel: f.ai.checked,
@@ -1795,7 +1830,7 @@
     if (j.status === 'cancelled') return ['Dibatalkan', 'cancelled'];
     if (j.qc === 'perbaikan') return ['QC: perlu perbaikan', 'error'];
     if (isLive(j)) return [PUB_LABEL[j.publish.status], j.publish.status === 'partial' ? 'error' : 'done'];
-    if (j.publish && !['rejected', 'cancelled'].includes(j.publish.status)) return [PUB_LABEL[j.publish.status] || j.publish.status, PUB_PILL[j.publish.status] || ''];
+    if (j.publish && j.publish.status !== 'cancelled') return [PUB_LABEL[j.publish.status] || j.publish.status, PUB_PILL[j.publish.status] || ''];
     if (j.qc === 'siap') return ['Siap unggah', 'queued'];
     return ['Selesai', 'done'];
   }
@@ -2006,7 +2041,7 @@
             ]);
           }),
         ]
-      : [el('div', { class: 'muted small', text: pub && ['scheduled', 'uploading', 'waiting_approval'].includes(pub.status) ? 'Belum tayang. Statistik muncul setelah video tayang di kanal.' : 'Video ini belum tayang di kanal mana pun.' })];
+      : [el('div', { class: 'muted small', text: pub && ['queued', 'held', 'scheduled', 'uploading'].includes(pub.status) ? 'Belum tayang. Statistik muncul setelah video tayang di kanal.' : 'Video ini belum tayang di kanal mana pun.' })];
 
     // --- publikasi ---
     const st = pub && pub.status;
@@ -2026,21 +2061,17 @@
         }
       } }));
     }
-    if (st === 'waiting_approval') pubBtns.push(el('button', { class: 'btn small primary', text: 'Setujui (slot berikutnya)', onclick: () => pubAction(j, 'approve', {}, 'Disetujui dan dijadwalkan.', pubMsg) }));
-    if (pub && ['waiting_approval', 'scheduled', 'failed', 'partial', 'rejected', 'cancelled'].includes(st) && Object.keys(pub.meta || {}).length) pubBtns.push(el('button', { class: 'btn small', text: 'Terbitkan sekarang', onclick: () => confirm('Unggah video ini sekarang?') && pubAction(j, 'now', {}, 'Masuk antrean upload sekarang.', pubMsg) }));
+    if (pub && ['queued', 'held', 'scheduled', 'failed', 'partial', 'cancelled'].includes(st) && Object.keys(pub.meta || {}).length) pubBtns.push(el('button', { class: 'btn small', text: 'Terbitkan sekarang', onclick: () => confirm('Unggah video ini sekarang, di luar antrean?') && pubAction(j, 'now', {}, 'Mulai diunggah.', pubMsg) }));
+    if (pub && ['held', 'cancelled', 'failed'].includes(st) && Object.keys(pub.meta || {}).length) pubBtns.push(el('button', { class: 'btn small', text: 'Masukkan antrean', onclick: () => pubAction(j, 'requeue', {}, 'Dimasukkan kembali.', pubMsg) }));
     if (pub && (['failed', 'partial'].includes(st) || Object.values(pub.targets).some((t) => ['failed', 'waiting_account'].includes(t.status)))) pubBtns.push(el('button', { class: 'btn small', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.', pubMsg) }));
-    if (pub) pubBtns.push(el('button', { class: 'btn small ghost', text: 'Caption & jadwal di meja Sosmed', onclick: () => openSocial(d.id, { jobId: j.id }) }));
-    if (['waiting_approval', 'scheduled', 'failed'].includes(st)) pubBtns.push(el('button', { class: 'btn small quiet danger push', text: 'Tolak', onclick: () => {
-      const reason = prompt('Alasan menolak (opsional):', '');
-      if (reason !== null) pubAction(j, 'reject', { reason }, 'Ditolak, tidak diunggah.', pubMsg);
-    } }));
+    if (pub) pubBtns.push(el('button', { class: 'btn small ghost', text: 'Caption di meja Sosmed', onclick: () => openSocial(d.id, { jobId: j.id }) }));
+    if (['queued', 'held', 'scheduled', 'failed'].includes(st)) pubBtns.push(el('button', { class: 'btn small quiet danger push', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.', pubMsg) }));
     const pending = pub ? Object.entries(pub.targets).filter(([, t]) => t.status !== 'done') : [];
     const publication = [
       kv([
         ['Status', pub ? PUB_LABEL[st] || st : j.qc === 'siap' ? 'Belum dikirim ke meja Sosmed' : j.qc === 'perbaikan' ? 'Tertahan: QC minta perbaikan' : 'Belum siap'],
-        ['Jadwal', pub && pub.scheduledAt && !isLive(j) ? `${fmtAt(pub.scheduledAt, d)} (${tzOf(d)})` : ''],
+        ['Perkiraan diunggah', pub && st === 'queued' && pub.etaAt ? `${fmtAt(pub.etaAt, d)} (${tzOf(d)})` : ''],
         ['Kanal tujuan', (d.social && d.social.targets && d.social.targets.length) ? chanLabel(d) : 'belum diatur'],
-        ['Alasan ditolak', pub && pub.rejectReason ? pub.rejectReason : ''],
       ]),
       ...pending.map(([p, t]) => el('div', { class: 'small' }, [el('b', { text: `${pInfo(p).name}: ` }), el('span', { class: ['failed', 'error', 'waiting_account'].includes(t.status) ? 'error' : 'muted', text: `${TARGET_LABEL[t.status] || t.status}${t.error ? ` — ${t.error}` : ''}` })])),
       pub && pub.error ? el('div', { class: 'small error', text: pub.error }) : null,

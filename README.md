@@ -1,6 +1,6 @@
 # 🏢 Kantor Digital
 
-Kantor isometrik 2.5D di browser. Setiap **divisi niche** punya ruangan sendiri dengan empat staf AI yang bisa kamu tonton bekerja:
+Kantor isometrik 2.5D di browser. Setiap **divisi niche** punya ruangan sendiri dengan lima staf AI yang bisa kamu tonton bekerja, ditambah Manajer Sosmed yang menerbitkan hasilnya:
 
 | Stasiun | Staf | Hasil |
 |---|---|---|
@@ -8,6 +8,7 @@ Kantor isometrik 2.5D di browser. Setiap **divisi niche** punya ruangan sendiri 
 | ✍️ Script | Penulis | `02-script.md`: naskah per adegan |
 | 🎬 Studio | Sutradara (skill **Lemo-Opuscar**) | `final.mp4`: film animasi + narasi + musik |
 | ✅ QC | Editor | `04-publikasi.md`: status QC, judul, deskripsi, tag, teks thumbnail |
+| 🖼️ Thumbnail (di area Studio) | Desainer Thumbnail | `thumbnail-final.jpg`: thumbnail dari frame terbaik + teks thumbnail. Hanya dikerjakan untuk video yang lolos QC |
 
 Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/docs/claude-code)** di mesinmu sendiri (`claude -p … --output-format stream-json`). Server ditulis dengan Node.js murni, **tanpa dependency npm**.
 
@@ -45,9 +46,9 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 - **Asisten CEO** (karakter ungu di Ruang CEO): teman diskusi untuk saran apa pun tentang kantor. Ia membaca ringkasan kantor dan berkas video, tetapi berjalan **hanya dengan alat baca** (`--restricted --tools Read,Glob,Grep --strict-mcp-config`), terbatas di folder data, dan tidak bisa mengubah apa pun. Percakapan diingat sampai kamu menekan **Percakapan baru**.
 - **Ruang Server:** CPU, RAM, swap, disk, dan load mesin. Beban **kantor** (server, agen Claude, render, ffmpeg) dipisahkan dari **proses lain**, sehingga terlihat apakah kantor mengganggu service lain. Status service systemd lain juga bisa dipantau. Peringatan muncul jika RAM, swap, atau disk hampir penuh, atau CPU penuh terus-menerus.
 - **Pemakaian Claude per sesi:** setiap tahap staf dan setiap pertanyaan ke asisten dicatat (token masuk/keluar/cache, langkah, durasi, model, estimasi biaya), lengkap dengan rekap harian dan tanggal berakhirnya login Claude Code.
-- **Agen Sosmed** (fase 1: YouTube): video yang lolos QC masuk meja Manajer Sosmed, menunggu persetujuanmu (atau otomatis), dijadwalkan ke slot jam tayang divisi, lalu diunggah. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram, Facebook, dan TikTok menyusul.
+- **Agen Sosmed** (fase 1: YouTube): video yang lolos QC masuk meja Manajer Sosmed, langsung diterbitkan (atau masuk antrean terjadwal bila kamu membuatnya), lalu diunggah sendiri tanpa menunggu proses lain. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram, Facebook, dan TikTok menyusul.
 - **Rak video:** galeri semua video per divisi (tab **Rak**). Satu halaman per video untuk menonton, melihat hasil QC, analitik tiap kanal, menyetujui atau menerbitkan, menambah aturan Do & Don't, meminta QC ulang, dan mengirim revisi. Yang paling sering dipakai (status, publikasi, analitik) selalu terlihat. QC, aturan, revisi, dan berkas ada di bagian yang bisa dilipat.
-- **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
+- **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC, Thumbnail) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
 - **📦 Arsip Telegram (opsional):** file kerja video yang sudah selesai dikompres, dikirim ke channel Telegram private, lalu dihapus dari disk server (`final.mp4` dan berkas `.md` tetap disimpan). Saat video direvisi, file kerja otomatis diambil lagi dari arsip dan dicek checksum-nya. Indeks arsip di-pin di channel, dan `state.json` dicadangkan ke sana setiap hari. Tahap render juga ditunda jika sisa disk kurang dari `MIN_FREE_DISK_GB`. Lihat [Arsip Telegram](#arsip-telegram).
 - **Deploy otomatis dari rilis:** setiap push dan PR dites di GitHub Actions. VPS hanya diperbarui saat kamu membuat tag rilis (`v1.2.3`), lewat SSH, dengan cek kesehatan dan pemulihan otomatis ([langkah 5.8](#58-deploy-otomatis-github-actions)).
 - **Realtime:** perubahan dikirim lewat SSE. Animasi kantor digambar di browser (±30 fps, berhenti saat tab disembunyikan). Membuka atau menutup halaman tidak memengaruhi pekerjaan agen.
@@ -305,7 +306,9 @@ Semua hasil tersimpan di `data/jobs/<divisi>/<tanggal-id>/`.
 
 ### Agen Sosmed: upload otomatis ke YouTube
 
-Setiap video berstatus **SIAP UPLOAD** dari QC masuk ke meja **Manajer Sosmed** (staf berheadset di tiap ruangan). Video berstatus **PERLU PERBAIKAN** tidak pernah diunggah.
+Setiap video berstatus **SIAP UPLOAD** dari QC lebih dulu dibuatkan thumbnail oleh **Desainer Thumbnail**, lalu masuk ke meja **Manajer Sosmed** (staf berheadset di tiap ruangan). Video berstatus **PERLU PERBAIKAN** tidak pernah diunggah dan tidak dibuatkan thumbnail.
+
+**Thumbnail.** Hasilnya disimpan di folder video sebagai `thumbnail-final.jpg` (1280x720 untuk video horizontal, 720x1280 untuk vertikal, JPEG maksimal 2 MB) dan dipakai sebagai thumbnail di galeri rak. Setelah video tayang di YouTube, Manajer Sosmed memasangnya sebagai thumbnail kustom. YouTube hanya menerima thumbnail kustom dari kanal yang sudah terverifikasi; kalau ditolak, video tetap tayang dan alasannya tercatat di log video. Bila Claude gagal membuat thumbnail, kantor memakai cuplikan dari video sebagai gantinya. Platform lain akan memakai berkas yang sama saat adaptornya tersedia.
 
 **Coba dulu di mode simulasi.** Dengan `npm run demo`, tombol **Hubungkan** memakai akun tiruan dan upload tidak keluar ke mana pun.
 
@@ -334,16 +337,13 @@ Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE
 
 **Hubungkan dan atur tiap divisi:** buka tab **Sosmed**, pilih divisi, buka **Akun & Pengaturan**, klik **Hubungkan** di kartu YouTube, lalu login dengan akun kanal divisi itu. Setelah itu atur:
 - **Platform tujuan.**
-- **Mode keputusan:**
-  - *Manual:* kamu menyetujui setiap video.
-  - *Semi:* video otomatis disetujui setelah N jam bila tidak ditolak.
-  - *Otomatis:* video langsung dijadwalkan.
-- **Jadwal:** zona waktu, jam tayang, hari aktif, dan batas video per hari.
+- **Antrean terjadwal (opsional):** tanpa antrean, setiap video yang lolos QC langsung diterbitkan. Kalau kamu membuat antrean, semua video yang masuk ditampung di antrean. Tiap antrean punya rentang jam (misal 12:00 sampai 15:00), pilihan **Setiap hari** atau **Tanggal tertentu**, dan jumlah **slot** per sesi. Jumlah video yang menunggu tidak dibatasi; slot hanya membatasi berapa yang diunggah per sesi (antrean harian dengan 1 slot = 1 video per hari). Antrean dibuat di tab **Antrean** (form di bagian atas; input tanggal hanya muncul untuk **Tanggal tertentu**). Tiap antrean tampil sebagai kartu berisi video yang menunggu di dalamnya. Video baru masuk otomatis ke antrean yang paling cepat mengunggah dan masih bisa menampung (antrean tanggal hanya menampung sebanyak slotnya); video lain bisa dimasukkan manual dari rak lewat kartu antrean. Saat sesi terbuka, video diunggah berurutan sesuai urutan masuk. Antrean tanggal terhapus sendiri setelah tugasnya selesai. Menghapus antrean (atau antrean tanggal yang selesai) mengembalikan semua videonya ke **rak** (tidak diunggah otomatis); dari sana bisa dimasukkan ke antrean lain, diterbitkan sekarang, atau dibatalkan.
+- **Zona waktu.**
 - **Visibilitas, label AI, dan template hashtag.**
 
 **Sehari-hari:**
-- **Antrean:** setujui, tolak, atau jadwalkan ulang video, lihat yang gagal, dan pantau kalender 7 hari.
-- **Rak video:** galeri semua video yang pernah dibuat divisi itu (klik rak di ruangan divisi atau tab **Rak**). Di sana kamu bisa menonton, melihat hasil QC, analitik tiap kanal tempat video tayang, menambah aturan Do & Don't, meminta QC ulang atau revisi, dan menyetujui/menerbitkan, tanpa membuka menu Kerja.
+- **Antrean:** tambah dan hapus antrean, lihat video di tiap antrean beserta perkiraan jam tayangnya, keluarkan video dari antrean dengan tombol x (kembali ke rak), terbitkan sekarang atau batalkan, dan coba ulang yang gagal.
+- **Rak video:** galeri semua video yang pernah dibuat divisi itu (klik rak di ruangan divisi atau tab **Rak**). Di sana kamu bisa menonton, melihat hasil QC, analitik tiap kanal tempat video tayang, menambah aturan Do & Don't, meminta QC ulang atau revisi, dan menerbitkan, tanpa membuka menu Kerja.
 - **CEO → Jeda semua:** menghentikan upload baru di semua divisi dalam ±30 detik. Upload yang sedang berjalan dibiarkan selesai.
 - Jika upload gagal, sistem mencoba ulang otomatis setelah 1 menit, 5 menit, 30 menit, 2 jam, lalu 6 jam. Jika token akun ditolak, video ditahan dan kartu akun meminta **Hubungkan ulang**. Restart server tidak membuat video terunggah dua kali.
 
@@ -370,11 +370,11 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `DATA_DIR` | `./data` | Folder state dan semua hasil video |
 | `CLAUDE_MODEL` | (default Claude Code) | Misal `claude-opus-5-5` atau `claude-sonnet-5-5`. Bisa juga diganti dari tab CEO → Model Claude (tanpa restart) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | — | Token login jangka panjang dari `claude setup-token` |
-| `LIGHT_CONCURRENCY` | `1` | Tahap ringan (Brainstorm, Script, QC) yang boleh jalan bersamaan |
+| `LIGHT_CONCURRENCY` | `1` | Tahap ringan (Brainstorm, Script, QC, Thumbnail) yang boleh jalan bersamaan |
 | `HEAVY_CONCURRENCY` | `1` | Tahap Studio/render yang boleh jalan bersamaan |
 | `MAX_TOTAL_CONCURRENCY` | `2` | Batas total semua tahap yang berjalan |
-| `TIMEOUT_*_MIN` | 15 / 20 / 150 / 15 | Batas waktu Brainstorm / Script / Studio / QC (menit). Naikkan `TIMEOUT_PRODUCTION_MIN` (misal 240) jika render sering timeout |
-| `MAX_TURNS_*` | 25 / 30 / 600 / 30 | Langkah maksimal Claude per tahap |
+| `TIMEOUT_*_MIN` | 15 / 20 / 150 / 15 / 10 | Batas waktu Brainstorm / Script / Studio / QC / Thumbnail (menit). Naikkan `TIMEOUT_PRODUCTION_MIN` (misal 240) jika render sering timeout |
+| `MAX_TURNS_*` | 25 / 30 / 600 / 30 / 25 | Langkah maksimal Claude per tahap |
 | `MONITOR_SERVICES` | — | Service systemd lain yang ikut dipantau, misal `nginx,mysql` (Linux) |
 | `MONITOR_INTERVAL_SEC` | `5` | Interval sampel Ruang Server |
 | `ASSISTANT_MODEL` | — | Model khusus asisten, misal `claude-sonnet-5-5` agar lebih hemat |
@@ -389,7 +389,7 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `PRIVACY_URL` / `TERMS_URL` | — | Opsional, bisa diisi dari aplikasi. Tautan https kebijakan privasi dan ketentuan kantor ini, wajib sebelum aplikasi Google dipublish dan diaudit |
 | `MOCK_SOCIAL` | ikut `MOCK_MODE` | Upload tiruan tanpa layanan luar |
 | `STATS_INTERVAL_HOURS` | `6` | Interval pembaruan views/likes |
-| `MAX_CONCURRENT_UPLOADS` | `1` | Upload yang boleh berjalan bersamaan |
+| `MAX_CONCURRENT_UPLOADS` | `0` | Batas upload bersamaan di semua divisi. `0` = tanpa batas (tiap divisi tetap satu upload sekaligus) |
 | `NOTIFY_WEBHOOK_URL` | — | Webhook (misal Discord) untuk kabar tayang, gagal, atau akun bermasalah |
 
 ### Arsip Telegram
@@ -435,7 +435,7 @@ Pekerjaan yang belum kebagian giliran ditandai ⏳. Pantau tab **Server**: kalau
 | Setup YouTube berantakan atau client salah | **Reset setup** di kartu YouTube (Manager Hubungan Eksternal), lalu ulangi setup |
 | Statistik video hilang setelah akun lama bermasalah | Google menolak akses akun itu lebih dari 3 hari, jadi datanya dihapus sesuai kebijakan YouTube API. Hubungkan ulang, dan statistik terkumpul lagi |
 | Video terunggah sebagai privat walau diatur publik | Proyek API belum lolos audit YouTube. Ajukan audit, atau ubah visibilitas manual di YouTube Studio |
-| Upload tidak jalan padahal sudah dijadwalkan | Cek tuas **Jeda semua** di CEO dan jeda per divisi. Upload juga menunggu render Studio selesai agar mesin tidak kehabisan RAM |
+| Upload tidak jalan padahal sudah dijadwalkan | Cek tuas **Jeda semua** di CEO dan jeda per divisi. Bila divisi punya antrean, video baru diunggah saat sesi antrean terbuka dan slotnya masih ada |
 | Tab Actions menampilkan "Deploy dilewati" | Secret `SSH_HOST`, `SSH_USER`, atau `SSH_KEY` belum diisi di GitHub (langkah 5.8). Tes tetap berjalan |
 | Deploy gagal: `sudo: a password is required` | Izin restart belum dipasang. Salin `deploy/sudoers-kantor` ke `/etc/sudoers.d/kantor-digital` di VPS (langkah 5.8) |
 | Push ke `main` tidak memperbarui VPS | Memang begitu. Deploy hanya dari tag rilis `v*` (langkah 5.8) |
@@ -460,7 +460,7 @@ lib/runner.js         menjalankan Claude Code (atau simulator) dan membaca usage
 lib/stages.js         definisi tahap & prompt staf (ubah di sini untuk mengubah cara kerja staf)
 lib/monitor.js        pemantau CPU/RAM/disk/proses untuk Ruang Server
 lib/assistant.js      Asisten CEO (Claude Code mode baca saja)
-lib/publisher.js      Agen Sosmed: persetujuan, jadwal, upload, retry, statistik
+lib/publisher.js      Agen Sosmed: antrean terjadwal, upload, retry, statistik
 lib/social/           adaptor per platform (youtube.js, mock.js untuk simulasi)
 lib/secrets.js        penyimpanan token & client sosmed terenkripsi (kunci otomatis)
 lib/appsetup.js       setup aplikasi sosmed dari UI (alamat kantor, client Google)
@@ -473,10 +473,13 @@ deploy/               systemd, nginx, deploy.sh (dipakai CI), sudoers-kantor
 .github/workflows/   ci.yml: tes setiap push/PR, deploy SSH dari tag rilis
 .github/CODEOWNERS    jalur yang wajib di-review pemilik
 CONTRIBUTING.md       cara berkontribusi
+CLAUDE.md             panduan untuk Claude Code (UI wajib lewat skill antislop-ui)
+DESIGN.md             arah desain dan token tampilan
+.claude/skills/       skill antislop-ui yang dipakai kontributor yang memakai Claude Code
 SECURITY.md           cara melaporkan celah keamanan
 ```
 
-**Konvensi tampilan** (`public/`): tanpa emoji atau panah dekoratif di tombol, judul, dan label. Emoji hanya untuk identitas (avatar staf, kanvas kantor). Informasi berupa daftar fakta memakai `kv()`, bagian bergaris memakai `section()`, dan isi sekunder dilipat dengan `details.fold` (beri `data-k` agar status buka/tutup bertahan saat data diperbarui). Satu aksi utama per kartu, aksi merusak memakai `btn quiet danger`, teks panjang dipotong dengan `longText()`.
+**Konvensi tampilan** (`public/`): arah desain lengkap ada di [DESIGN.md](DESIGN.md), dan perubahan UI wajib lolos checklist skill `antislop-ui` (lihat [CLAUDE.md](CLAUDE.md)). Ringkasnya: tanpa emoji atau panah dekoratif di tombol, judul, dan label. Emoji hanya untuk identitas (avatar staf, kanvas kantor). Informasi berupa daftar fakta memakai `kv()`, bagian bergaris memakai `section()`, dan isi sekunder dilipat dengan `details.fold` (beri `data-k` agar status buka/tutup bertahan saat data diperbarui). Satu aksi utama per kartu, aksi merusak memakai `btn quiet danger`, teks panjang dipotong dengan `longText()`.
 
 **Belum termasuk:** upload ke Instagram, Facebook, dan TikTok (fase berikutnya). Angka "≈ $" di panel adalah estimasi dari Claude Code, bukan tagihan.
 

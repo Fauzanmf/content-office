@@ -22,12 +22,15 @@
       look: { shirt: '#ef4444', hair: '#6b4423', skin: '#c68642', cap: true } },
     { id: 'review', tag: { x: 4.9, y: 7.6 }, label: 'QC', emoji: '✅', seat: { x: 5.6, y: 5.55 }, back: false, hand: { x: 7.0, y: 5.6 }, drop: { x: 6.25, y: 6.7, z: 22 },
       look: { shirt: '#10b981', hair: '#a16207', skin: '#f5d0a9', glasses: true } },
+    // Desainer Thumbnail duduk di area Studio; bekerja setelah QC menyatakan video siap.
+    { id: 'thumbnail', tag: { x: 9.3, y: 5.0 }, label: 'Thumbnail', emoji: '🖼️', seat: { x: 8.45, y: 5.5 }, back: false, hand: { x: 8.0, y: 5.2 }, drop: { x: 9.45, y: 5.5, z: 22 },
+      look: { shirt: '#ec4899', hair: '#1f2937', skin: '#e8b894' } },
   ];
-  // Staf ke-5: Manajer Sosmed (bukan tahap produksi; indeks staf 4).
+  // Staf terakhir: Manajer Sosmed (bukan tahap produksi; indeksnya tepat setelah semua tahap).
   const SOCIAL = { id: 'social', tag: { x: 2.5, y: 7.75 }, label: 'Sosmed', emoji: '📤', seat: { x: 2.5, y: 5.6 }, back: false, hand: { x: 3.75, y: 6.1 }, drop: { x: 2.15, y: 6.55, z: 22 },
     look: { shirt: '#8b5cf6', hair: '#1f2937', skin: '#d8a47f', headset: true } };
-  const SOCIAL_IDX = 4;
-  const DESK_STATUSES = ['waiting_approval', 'scheduled', 'uploading', 'failed'];
+  const SOCIAL_IDX = STATIONS.length;
+  const DESK_STATUSES = ['queued', 'held', 'scheduled', 'uploading', 'failed'];
   const onDesk = (j) => j.status === 'done' && j.publish && DESK_STATUSES.includes(j.publish.status);
   const isPublished = (j) => j.publish && ['published', 'partial'].includes(j.publish.status);
   const viewsOf = (j) => (j.publish ? Object.values(j.publish.stats || {}).reduce((a, s) => a + (s.views || 0), 0) : 0);
@@ -174,7 +177,7 @@
     publishEvent(ev) {
       if (!ev || !this.roomById || !this.roomById.has(ev.divisionId)) return;
       const name = { youtube: 'YouTube', instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' }[ev.platform] || 'sosmed';
-      const text = { published: `🎉 Tayang di ${name}!`, failed: '😥 Upload gagal', scheduled: '⏰ Dijadwalkan', rejected: '🗑️ Tidak diunggah', waiting: '✋ Butuh persetujuan', uploading: `⬆️ Mengunggah ke ${name}…` }[ev.event];
+      const text = { published: `🎉 Tayang di ${name}!`, failed: '😥 Upload gagal', scheduled: '⬆️ Diterbitkan', cancelled: '🗑️ Tidak diunggah', queued: '⏰ Masuk antrean', uploading: `⬆️ Mengunggah ke ${name}…` }[ev.event];
       if (text) this.reactions.set(`${ev.divisionId}:${SOCIAL_IDX}`, { text, until: this.t + 3.5 });
     }
 
@@ -1316,6 +1319,12 @@
           c.fill();
         }
       });
+      // Meja Thumbnail + monitor (di area studio)
+      add(9.0 + 5.5, () => {
+        this.box(ox + 9.0, oy + 4.9, 0, 0.9, 1.2, 22, '#b7794b');
+        const on = !!active[4];
+        this.box(ox + 9.2, oy + 5.2, 22, 0.12, 0.7, 20, '#1f2937', { faceX: on ? (Math.sin(t * 6) > 0 ? '#f9a8d4' : '#fbcfe8') : '#334155' });
+      });
       // Kursi untuk naskah di studio
       add(8.65 + 1.95, () => this.box(ox + 8.4, oy + 1.7, 0, 0.5, 0.5, 14, '#78350f'));
       // Meja QC + laptop
@@ -1543,7 +1552,8 @@
           const react = this.reactions.get(staffKey);
           if (react && this.t < react.until) overlays.push({ prio: 4, draw: () => this._tag(sp.x, sp.y - 30, react.text, true) });
           if (sMan.walking) return;
-          const waiting = deskJobs.filter((j) => j.publish.status === 'waiting_approval').length;
+          const waiting = deskJobs.filter((j) => j.publish.status === 'queued').length;
+          const held = deskJobs.filter((j) => j.publish.status === 'held').length;
           const failedJob = deskJobs.find((j) => j.publish.status === 'failed');
           const wantsYt = (social.targets || []).includes('youtube');
           const needSetup = wantsYt && !this._platformReady('youtube');
@@ -1561,8 +1571,10 @@
             overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, '⚠️ Minta Hub. Eksternal setup YouTube', true) });
           } else if (needConnect) {
             overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, '🔌 Akun YouTube belum dihubungkan', true) });
+          } else if (held) {
+            overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, `✋ ${held} video di rak, belum masuk antrean`, true) });
           } else if (waiting) {
-            overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, `✋ ${waiting} menunggu persetujuan`, true) });
+            overlays.push({ prio: 2, draw: () => this._tag(sp.x, sp.y - 8, `⏰ ${waiting} video di antrean`, true) });
           } else {
             this._idleBubble(room, si, sp, overlays);
           }
@@ -1621,7 +1633,7 @@
       if (pub) {
         c.font = '11px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
         c.textAlign = 'center';
-        const icon = { waiting_approval: '✋', scheduled: '⏰', failed: '❗', uploading: '' }[pub] || '';
+        const icon = { queued: '⏰', held: '✋', failed: '❗', uploading: '' }[pub] || '';
         if (icon) c.fillText(icon, p.x + 11, p.y - 12 + Math.sin(this.t * 3) * 1.5);
         if (pub === 'uploading') {
           const pr = Math.max(0, ...Object.values(job.publish.targets).map((t) => (t.status === 'uploading' ? t.progress || 0 : 0)));

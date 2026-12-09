@@ -16,7 +16,10 @@ Terima kasih sudah mau membantu. Alurnya:
 - **Perubahan di `.github/`, `deploy/`, `package.json`, `server.js`, dan `lib/secrets.js`**
   di-review lebih ketat karena memengaruhi server produksi atau penyimpanan rahasia.
   Jelaskan alasannya di deskripsi PR.
-- Ikuti **konvensi tampilan** di README bagian 10 untuk perubahan di `public/`.
+- Ikuti **konvensi tampilan** di README bagian 10 dan arah desain di [DESIGN.md](DESIGN.md) untuk perubahan
+  di `public/`. Perubahan UI harus lolos "UI Skill Checklist" skill `antislop-ui`
+  (salinannya di `.claude/skills/antislop-ui/`; Claude Code memuatnya sesuai [CLAUDE.md](CLAUDE.md)).
+  Cantumkan hasil cek di deskripsi PR, termasuk tampilan di lebar sempit.
 - Satu PR untuk satu perubahan. Sertakan tes untuk logika baru di `lib/`.
 
 ## Celah keamanan

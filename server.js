@@ -14,7 +14,7 @@ const { Assistant } = require('./lib/assistant');
 const { Secrets } = require('./lib/secrets');
 const { AppSetup } = require('./lib/appsetup');
 const { createAdapters, PLATFORMS, PLATFORM_IDS } = require('./lib/social');
-const { Publisher, publicPublish, validTz } = require('./lib/publisher');
+const { Publisher, publicPublish, validTz, validateQueues } = require('./lib/publisher');
 const { createNotifier } = require('./lib/notify');
 
 // ---------- persiapan ----------
@@ -185,6 +185,7 @@ function snapshot() {
     stages: STAGES.map(({ id, name, staff, heavy }) => ({ id, name, staff, heavy })),
     limits: { light: cfg.lightConcurrency, heavy: cfg.heavyConcurrency, total: cfg.maxTotalConcurrency },
     divisions: store.data.divisions,
+    floors: store.data.floors,
     rules: store.data.rules,
     jobs: store.data.jobs.map((j) => publicJob(j)),
     settings: store.data.settings,
@@ -274,6 +275,10 @@ function cleanDivision(b, partial = false) {
   if (req('notes')) out.notes = str(b.notes, 800);
   if (req('channel')) out.channel = str(b.channel, 200);
   if (req('color')) out.color = /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#6366f1';
+  // Posisi di gedung: opsional. Nilai divalidasi dan dicek bentrok di lib/floors.js (assignSlot).
+  for (const k of ['floor', 'slot']) {
+    if (b[k] !== undefined && b[k] !== null && b[k] !== '') out[k] = Number(b[k]);
+  }
   return out;
 }
 
@@ -282,22 +287,13 @@ function cleanSocial(b) {
   const out = {};
   const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
   if (b.targets !== undefined) out.targets = [...new Set([].concat(b.targets || []).filter((p) => PLATFORM_IDS.includes(p)))];
-  if (b.schedule !== undefined) {
-    const s = b.schedule || {};
-    const tz = String(s.tz || 'Asia/Jakarta').trim();
+  // Zona waktu dan antrean divisi. Daftar antrean kosong berarti video langsung terbit.
+  if (b.tz !== undefined || b.queues !== undefined) {
+    const tz = String(b.tz || 'Asia/Jakarta').trim();
     if (!validTz(tz)) throw bad(`Zona waktu "${tz}" tidak dikenal`);
-    const slots = [...new Set([].concat(s.slots || []).map((x) => String(x).trim()).filter(Boolean))];
-    for (const x of slots) if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(x)) throw bad(`Jam "${x}" tidak valid (pakai format 19:00)`);
-    if (!slots.length) throw bad('Isi minimal satu jam tayang');
-    const days = [...new Set([].concat(s.days || []).map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))];
-    if (!days.length) throw bad('Pilih minimal satu hari tayang');
-    out.schedule = { tz, slots: slots.slice(0, 12).map((x) => x.padStart(5, '0')), days, maxPerDay: Math.min(20, Math.max(1, parseInt(s.maxPerDay, 10) || 1)) };
+    out.tz = tz;
+    if (b.queues !== undefined) out.queues = validateQueues(b.queues, tz);
   }
-  if (b.mode !== undefined) {
-    if (!['manual', 'semi', 'auto'].includes(b.mode)) throw bad('Mode tidak dikenal');
-    out.mode = b.mode;
-  }
-  if (b.semiDelayHours !== undefined) out.semiDelayHours = Math.min(168, Math.max(0.5, Number(b.semiDelayHours) || 6));
   if (b.visibility !== undefined) {
     out.visibility = {};
     for (const [p, v] of Object.entries(b.visibility || {})) if (PLATFORM_IDS.includes(p) && ['public', 'unlisted', 'private'].includes(v)) out.visibility[p] = v;
@@ -397,6 +393,18 @@ async function handle(req, res) {
       const div = orch.updateDivision(m[1], cleanDivision(await readJson(req), true));
       return div ? send(res, 200, div) : send(res, 404, { error: 'Divisi tidak ditemukan' });
     }
+    // nama lantai (opsional); nama kosong menghapusnya
+    const fm = p.match(/^\/api\/floors\/([1-9]\d{0,2})$/);
+    if (fm && req.method === 'PUT') {
+      const name = String((await readJson(req)).name ?? '').trim().slice(0, 30);
+      const floors = { ...store.data.floors };
+      if (name) floors[fm[1]] = { name };
+      else delete floors[fm[1]];
+      store.data.floors = floors;
+      store.save();
+      broadcast({ type: 'floors', floors });
+      return send(res, 200, floors);
+    }
     const sm = p.match(/^\/api\/divisions\/([a-f0-9]+)\/staff\/([a-z]+)$/);
     if (sm && req.method === 'PUT') {
       if (!STAGES.some((s) => s.id === sm[2])) return send(res, 400, { error: 'Tahap tidak dikenal' });
@@ -450,12 +458,15 @@ async function handle(req, res) {
         return send(res, 302, '', { Location: `/?${params}#sosmed` });
       }
     }
+    const qd = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/queues(?:\/([a-f0-9]+))?$/);
+    if (qd && !qd[2] && req.method === 'POST') {
+      const b = await readJson(req);
+      return send(res, 200, publisher.addQueue(qd[1], { start: b.start, end: b.end, repeat: b.repeat, date: b.date, slots: b.slots }));
+    }
+    if (qd && qd[2] && req.method === 'DELETE') return send(res, 200, publisher.removeQueue(qd[1], qd[2]));
     const sm2 = p.match(/^\/api\/divisions\/([a-f0-9]+)\/(social|shelf)(?:\/([a-z]+))?$/);
     if (sm2 && sm2[2] === 'social' && !sm2[3] && req.method === 'POST') {
       return send(res, 200, publisher.saveSocial(sm2[1], cleanSocial(await readJson(req))));
-    }
-    if (sm2 && sm2[2] === 'social' && sm2[3] === 'approveall' && req.method === 'POST') {
-      return send(res, 200, { approved: publisher.approveAllWaiting(sm2[1]) });
     }
     if (sm2 && sm2[2] === 'social' && sm2[3] && PLATFORM_IDS.includes(sm2[3]) && req.method === 'DELETE') {
       return send(res, 200, await publisher.disconnect(sm2[1], sm2[3]));
@@ -497,7 +508,7 @@ async function handle(req, res) {
     }
     const qm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish$/);
     if (qm && req.method === 'POST') return send(res, 200, publicJob(publisher.enqueue(qm[1])));
-    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(approve|reject|reschedule|now|cancel|retry|meta)$/);
+    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(now|cancel|requeue|unqueue|assign|retry|meta)$/);
     if (pm) {
       const b = await readJson(req);
       const [, id, act] = pm;
@@ -506,11 +517,11 @@ async function handle(req, res) {
         if (!PLATFORM_IDS.includes(b.platform)) return send(res, 400, { error: 'Platform tidak dikenal' });
         job = publisher.updateMeta(id, b.platform, b);
       } else if (req.method !== 'POST') return send(res, 405, { error: 'Metode tidak didukung' });
-      else if (act === 'approve') job = publisher.approve(id, { scheduledAt: b.scheduledAt || undefined });
-      else if (act === 'reject') job = publisher.reject(id, b.reason);
-      else if (act === 'reschedule') job = publisher.reschedule(id, b.scheduledAt);
       else if (act === 'now') job = publisher.publishNow(id);
       else if (act === 'cancel') job = publisher.cancel(id);
+      else if (act === 'requeue') job = publisher.requeue(id);
+      else if (act === 'unqueue') job = publisher.unqueue(id);
+      else if (act === 'assign') job = publisher.assign(id, String(b.queueId || ''));
       else if (act === 'retry') job = publisher.retry(id, PLATFORM_IDS.includes(b.platform) ? b.platform : undefined);
       else return send(res, 405, { error: 'Metode tidak didukung' });
       return send(res, 200, publicJob(job));

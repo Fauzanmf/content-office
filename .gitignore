@@ -1,3 +1,5 @@
 node_modules/
 data/
 .env
+scripts/pull-prod.sh
+data.lokal-backup*
