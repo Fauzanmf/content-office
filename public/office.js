@@ -9,6 +9,11 @@
   const RD = 8; // kedalaman ruang (sumbu y)
   const GAP = 3;
   const SPEED = 3.6; // tile per detik
+  const ROOF = 'atap'; // "lantai" khusus: Ruang CEO dan Ruang Server (bukan lantai bernomor)
+  const REDUCED_MOTION = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const SLIDE_SECS = 0.35;
+  const floorRank = (f) => (f === ROOF ? Infinity : f);
+  const FLOOR_WALL = (WALL_H + 56) * 2; // tinggi dinding gedung pada mode per lantai (kaca di lantai dasar, beton di atasnya)
 
   const P = (x, y, z = 0) => ({ x: (x - y) * HW, y: (x + y) * HH - z });
 
@@ -76,6 +81,13 @@
       this.thumbs = new Map(); // jobId -> Image (thumbnail rak)
       this.shelfViews = new Map(); // divisionId -> total views (untuk gelembung "+views")
       this.shelfNews = new Map();
+      // Mode tampilan: 'classic' (semua ruang sekaligus) atau 'floor' (satu lantai per layar).
+      this.view = 'classic';
+      this.floor = 1; // angka, atau ROOF
+      this.slide = null;
+      this.floorNames = {};
+      this.hoverSlot = null; // "lantai:slot" grid kosong yang sedang ditunjuk kursor
+      this._lift = null; // {t0, dir}: kedatangan lift terakhir (penunjuk arah, lalu pintu membuka)
       this._bindInput();
       this._resize();
       window.addEventListener('resize', () => this._resize());
@@ -97,7 +109,8 @@
 
     // ---------- data ----------
     setData(divisions, jobs, initial = false, rules = []) {
-      const layoutChanged = !this.rooms || divisions.map((d) => d.id).join() !== this.divisions.map((d) => d.id).join();
+      const posKey = (d) => `${d.id}@${d.floor}:${d.slot}`;
+      const layoutChanged = !this.rooms || divisions.map(posKey).join() !== this.divisions.map(posKey).join();
       if (!initial && this.rules && rules.length > this.rules.length) {
         const fresh = rules.filter((r) => !this.rules.some((o) => o.id === r.id));
         if (fresh.length) this.ceoNews = { text: `📌 Aturan baru: ${fresh[fresh.length - 1].text}`, until: this.t + 5 };
@@ -106,6 +119,7 @@
       this.divisions = divisions;
       this.jobs = jobs;
       this._layout();
+      if (layoutChanged) this._emitFloor();
       for (const j of jobs) {
         const p = this.prev.get(j.id);
         if (!initial && p) this._detectTransition(p, j);
@@ -165,7 +179,13 @@
       const room = this.roomById && this.roomById.get(divisionId);
       const si = STATIONS.findIndex((s) => s.id === stage);
       if (!room || si < 0 || !this.ceo) return;
-      const from = P(this.ceo.ox + 5.0, this.ceo.oy + 3.2, 60);
+      let from = P(this.ceo.ox + 5.0, this.ceo.oy + 3.2, 60);
+      if (this.view === 'floor') {
+        // CEO ada di Atap: memo hanya terlihat bila ruang tujuan ada di lantai yang sedang tampil,
+        // dan masuk dari tepi atas layar.
+        if (this.floor === ROOF || room.floor !== this.floor) return;
+        from = this.toWorld(this.w / 2, -30);
+      }
       const st = this._staffState(room, si);
       const to = P(room.ox + st.x, room.oy + st.y, 50);
       const reply = { redo: '🔁 Siap, saya kerjakan ulang!', directive: '👍 Siap, CEO!', note: '📌 Dicatat, CEO!' }[kind] || '👍 Siap!';
@@ -182,29 +202,115 @@
     }
 
     _layout() {
-      // Ruang CEO di tengah, Ruang Server di sudut belakang; divisi mengelilinginya (yang terdekat diisi lebih dulu).
-      const ring = [[1, 0], [0, 1], [2, 1], [1, 2], [2, 0], [0, 2], [2, 2]];
-      const slot = (i) => (i < ring.length ? ring[i] : [(i - ring.length) % 3, 3 + Math.floor((i - ring.length) / 3)]);
       const at = ([c, r]) => ({ ox: c * (RW + GAP), oy: r * (RD + GAP) });
-      this.ceo = { ...at([1, 1]), ceo: true, color: '#ca8a04' };
-      this.server = { ...at([0, 0]), server: true, color: '#06b6d4' };
-      this.rooms = this.divisions.map((d, i) => ({
-        div: d,
-        ...at(slot(i)),
-        color: /^#[0-9a-f]{6}$/i.test(d.color || '') ? d.color : '#6366f1',
-      }));
+      const colorOf = (d) => (/^#[0-9a-f]{6}$/i.test(d.color || '') ? d.color : '#6366f1');
+      if (this.view === 'floor') {
+        // Per lantai: tiap lantai pelat 3x3 (slot = baris*3 + kolom, baris 0 di belakang).
+        // CEO dan Server tinggal di Atap, di luar sembilan slot divisi.
+        this.ceo = { ...at([0, 2]), ceo: true, color: '#ca8a04', floor: ROOF };
+        this.server = { ...at([2, 0]), server: true, color: '#06b6d4', floor: ROOF };
+        this.rooms = this.divisions.map((d, i) => {
+          const ok = Number.isInteger(d.floor) && d.floor >= 1 && Number.isInteger(d.slot) && d.slot >= 0 && d.slot < 9;
+          const floor = ok ? d.floor : 1 + Math.floor(i / 9);
+          const slot = ok ? d.slot : i % 9;
+          return { div: d, floor, slot, ...at([slot % 3, Math.floor(slot / 3)]), color: colorOf(d) };
+        });
+        this.floorCount = Math.max(1, ...this.rooms.map((r) => r.floor));
+        if (this.floor !== ROOF && this.floor > this.floorCount) this.floor = this.floorCount;
+      } else {
+        // Klasik: Ruang CEO di tengah, Ruang Server di sudut belakang; divisi mengelilinginya (yang terdekat diisi lebih dulu).
+        const ring = [[1, 0], [0, 1], [2, 1], [1, 2], [2, 0], [0, 2], [2, 2]];
+        const slot = (i) => (i < ring.length ? ring[i] : [(i - ring.length) % 3, 3 + Math.floor((i - ring.length) / 3)]);
+        this.ceo = { ...at([1, 1]), ceo: true, color: '#ca8a04' };
+        this.server = { ...at([0, 0]), server: true, color: '#06b6d4' };
+        this.rooms = this.divisions.map((d, i) => ({ div: d, ...at(slot(i)), color: colorOf(d) }));
+      }
       this.roomById = new Map(this.rooms.map((r) => [r.div.id, r]));
-      // Batas gedung (pelat lantai) dan taman di sekitarnya.
-      const all = [this.ceo, this.server, ...this.rooms];
-      const x0 = Math.min(...all.map((r) => r.ox)) - 1.5;
-      const y0 = Math.min(...all.map((r) => r.oy)) - 1.5;
-      const x1 = Math.max(...all.map((r) => r.ox + RW)) + 1.5;
-      const y1 = Math.max(...all.map((r) => r.oy + RD)) + 1.5;
+      this._applyBounds();
+    }
+
+    // Batas gedung (pelat lantai) yang sedang tampil, papan reklame, dan taman di sekitarnya.
+    _applyBounds() {
+      const all = this._visible();
+      let x0, y0, x1, y1;
+      if (this.view === 'floor') {
+        // Semua lantai, termasuk Atap, memakai pelat 3x3 yang sama supaya terasa satu gedung.
+        x0 = -1.5; y0 = -1.5;
+        x1 = 3 * RW + 2 * GAP + 1.5;
+        y1 = 3 * RD + 2 * GAP + 1.5;
+      } else {
+        x0 = Math.min(...all.map((r) => r.ox)) - 1.5;
+        y0 = Math.min(...all.map((r) => r.oy)) - 1.5;
+        x1 = Math.max(...all.map((r) => r.ox + RW)) + 1.5;
+        y1 = Math.max(...all.map((r) => r.oy + RD)) + 1.5;
+      }
       this.building = { x0, y0, x1, y1 };
-      // Papan reklame digital berdiri di belakang gedung, menghadap ke depan.
       const bw = Math.min(14, Math.max(9, (x1 - x0) * 0.42));
       this.billboard = { x: (x0 + x1) / 2 - bw / 2, y: y0 - 4.5, w: bw, z: WALL_H + 52, h: 118 };
+      // Mode per lantai: papan reklame berdiri di sisi kiri gedung dan menghadap ke kanan.
+      if (this.view === 'floor') {
+        // Lebih besar 10% dari papan reklame klasik, dan menjulang di atas dinding gedung (puncak rangka 36 di atas dinding).
+        const bw2 = bw * 1.1, bh2 = 118 * 1.1;
+        this.billboard = { orient: 'x', x: x0 - 4.5, y: (y0 + y1) / 2 - bw2 / 2, w: bw2, z: FLOOR_WALL + 36 - 8 - bh2, h: bh2 };
+      }
       this._makeGarden();
+    }
+
+    // Ruang yang tampil sekarang: semua (klasik), atau satu lantai (per lantai).
+    _visible() {
+      if (this.view !== 'floor') return [this.ceo, this.server, ...this.rooms];
+      if (this.floor === ROOF) return [this.ceo, this.server];
+      return this.rooms.filter((r) => r.floor === this.floor);
+    }
+
+    // Lantai bernomor 2 ke atas dan Atap tidak punya taman maupun papan reklame.
+    _grounded() {
+      return this.view !== 'floor' || this.floor === 1;
+    }
+
+    setView(mode) {
+      const next = mode === 'floor' ? 'floor' : 'classic';
+      if (next === this.view) return;
+      this.view = next;
+      this.slide = null;
+      this._layout();
+      this.userMoved = false;
+      this.fit();
+      this._emitFloor();
+    }
+
+    // f: nomor lantai (1..floorCount) atau 'atap'. Mengembalikan true bila lantai berpindah.
+    setFloor(f) {
+      if (this.view !== 'floor') return false;
+      if (f !== ROOF) {
+        f = Math.round(Number(f));
+        if (!(f >= 1)) return false;
+        f = Math.min(f, this.floorCount);
+      }
+      if (f === this.floor) return false;
+      const dir = floorRank(f) > floorRank(this.floor) ? -1 : 1; // naik: lantai baru masuk dari atas
+      this.floor = f;
+      this._applyBounds();
+      this.userMoved = false;
+      this.fit();
+      if (!REDUCED_MOTION) this.slide = { t0: this.t, dir };
+      this._lift = { t0: this.t, dir };
+      this._emitFloor();
+      return true;
+    }
+
+    // Nama lantai dari pengguna ({"2": {name}}); kosong = tidak ditampilkan.
+    setFloors(f) {
+      this.floorNames = f || {};
+    }
+
+    _emitFloor() {
+      if (this.opts.onFloorChange) this.opts.onFloorChange({ view: this.view, floor: this.floor, count: this.floorCount || 1 });
+    }
+
+    // Pindah lantai bila ruang tujuan tidak ada di lantai yang sedang tampil.
+    _showRoom(room) {
+      if (this.view === 'floor') this.setFloor(room.floor);
     }
 
     _makeGarden() {
@@ -361,6 +467,7 @@
       this.cv.width = Math.round(this.w * dpr);
       this.cv.height = Math.round(this.h * dpr);
       if (!this.userMoved) this.fit();
+      else this._clampCam();
     }
 
     _bounds(rooms) {
@@ -375,14 +482,52 @@
       return { minX, minY, maxX, maxY };
     }
 
+    // Batas seluruh gedung (atau satu lantai) + sedikit taman di sekelilingnya, dalam koordinat dunia.
+    _wholeBounds() {
+      const { x0, y0, x1, y1 } = this.building;
+      const bb = this.billboard;
+      const top = this.view === 'floor' ? FLOOR_WALL + 14 : WALL_H + 60;
+      const pts = [P(x0 - 3, y0 - 3, top), P(x1 + 3, y0 - 3, top), P(x0 - 3, y1 + 3, 0), P(x1 + 3, y1 + 3, 0)];
+      if (this._grounded()) {
+        const along = bb.orient === 'x' ? P(bb.x, bb.y + bb.w, bb.z + bb.h + 16) : P(bb.x + bb.w, bb.y, bb.z + bb.h + 16);
+        pts.push(P(bb.x, bb.y, bb.z + bb.h + 16), along);
+      }
+      return { minX: Math.min(...pts.map((p) => p.x)), maxX: Math.max(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxY: Math.max(...pts.map((p) => p.y)) };
+    }
+
+    // Lebar yang disisihkan untuk panel lift di kanan (mode per lantai).
+    _inset() {
+      return this.view === 'floor' ? 58 : 0;
+    }
+
+    // Zoom yang membuat seluruh area muat di layar.
+    _fitZoom(b) {
+      return Math.min(1.6, Math.min((this.w - 40 - this._inset()) / (b.maxX - b.minX), (this.h - 40) / (b.maxY - b.minY)));
+    }
+
+    // Mode per lantai: zoom tidak boleh lebih kecil dari ukuran lantai penuh, dan kamera tidak boleh keluar
+    // dari lantai. Selama lantai muat penuh di layar, kamera terkunci di tengah (tidak bisa digeser).
+    _clampCam() {
+      if (this.view !== 'floor' || !this.building || !this.w) return;
+      const b = this._wholeBounds();
+      const cam = this.cam;
+      cam.zoom = Math.min(3, Math.max(this._fitZoom(b), cam.zoom));
+      const z = cam.zoom;
+      const inset = this._inset();
+      const halfW = this.w / (2 * z);
+      const halfH = this.h / (2 * z);
+      const loX = b.minX + halfW;
+      const hiX = b.maxX - halfW + inset / z;
+      cam.x = loX > hiX ? (b.minX + b.maxX) / 2 + inset / (2 * z) : Math.min(hiX, Math.max(loX, cam.x));
+      const loY = b.minY + halfH;
+      const hiY = b.maxY - halfH;
+      cam.y = loY > hiY ? (b.minY + b.maxY) / 2 : Math.min(hiY, Math.max(loY, cam.y));
+    }
+
     fit(rooms) {
       let b;
       if (!rooms && this.building) {
-        // Seluruh gedung + sedikit taman di sekelilingnya.
-        const { x0, y0, x1, y1 } = this.building;
-        const bb = this.billboard;
-        const pts = [P(x0 - 3, y0 - 3, WALL_H + 60), P(x1 + 3, y0 - 3, WALL_H + 60), P(x0 - 3, y1 + 3, 0), P(x1 + 3, y1 + 3, 0), P(bb.x, bb.y, bb.z + bb.h + 16), P(bb.x + bb.w, bb.y, bb.z + bb.h + 16)];
-        b = { minX: Math.min(...pts.map((p) => p.x)), maxX: Math.max(...pts.map((p) => p.x)), minY: Math.min(...pts.map((p) => p.y)), maxY: Math.max(...pts.map((p) => p.y)) };
+        b = this._wholeBounds();
       } else {
         rooms = rooms || [];
         if (!rooms.length) {
@@ -393,18 +538,24 @@
       }
       const bw = b.maxX - b.minX;
       const bh = b.maxY - b.minY;
-      const zoom = Math.max(0.3, Math.min(1.6, Math.min((this.w - 40) / bw, (this.h - 40) / bh)));
-      this.cam = { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, zoom };
+      // Mode klasik tidak boleh lebih kecil dari 0,3; mode per lantai mengikuti ukuran lantai (muat di HP).
+      const inset = this._inset();
+      const minZoom = this.view === 'floor' ? 0.05 : 0.3;
+      const zoom = Math.max(minZoom, Math.min(1.6, Math.min((this.w - 40 - inset) / bw, (this.h - 40) / bh)));
+      this.cam = { x: (b.minX + b.maxX) / 2 + inset / (2 * zoom), y: (b.minY + b.maxY) / 2, zoom };
+      this._clampCam();
     }
 
     focusCeo() {
       if (!this.ceo) return;
+      this._showRoom(this.ceo);
       this.userMoved = true;
       this.fit([this.ceo]);
     }
 
     focusServer() {
       if (!this.server) return;
+      this._showRoom(this.server);
       this.userMoved = true;
       this.fit([this.server]);
     }
@@ -412,6 +563,7 @@
     focusDivision(id) {
       const r = this.roomById && this.roomById.get(id);
       if (!r) return;
+      this._showRoom(r);
       this.userMoved = true;
       this.fit([r]);
     }
@@ -452,13 +604,34 @@
       this.poly([P(x, y, top), P(x + w, y, top), P(x + w, y + d, top), P(x, y + d, top)], o.top || shade(color, 0.12), o.stroke);
     }
 
+    // Geser masuk saat pindah lantai: kamera digeser sementara, lalu dikembalikan.
     _draw() {
+      let off = 0;
+      if (this.slide) {
+        const k = (this.t - this.slide.t0) / SLIDE_SECS;
+        if (k >= 1) this.slide = null;
+        else off = Math.pow(1 - k, 3) * this.slide.dir * this.h * 0.4;
+      }
+      const camY = this.cam.y;
+      this.cam.y -= off / this.cam.zoom;
+      try {
+        this._drawScene();
+      } finally {
+        this.cam.y = camY;
+      }
+    }
+
+    _drawScene() {
       const c = this.ctx;
       const { dpr, w, h } = this;
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // Lapangan rumput
-      c.fillStyle = '#6dbb4c';
-      c.fillRect(0, 0, w, h);
+      // Lapangan rumput (lantai dasar dan mode klasik); lantai atas dan Atap berlatar polos.
+      if (this._grounded()) {
+        c.fillStyle = '#6dbb4c';
+        c.fillRect(0, 0, w, h);
+      } else {
+        this._drawSky();
+      }
 
       this.hits = [];
       const overlays = [];
@@ -475,13 +648,13 @@
         jobsByDiv.get(j.divisionId).push(j);
       }
 
-      const order = [this.ceo, this.server, ...this.rooms].sort((a, b) => a.ox + a.oy - (b.ox + b.oy));
+      const order = this._visible().sort((a, b) => a.ox + a.oy - (b.ox + b.oy));
       for (const room of order) {
         if (room.ceo) this._drawCeoRoom(room, overlays);
         else if (room.server) this._drawServerRoom(room, overlays);
         else this._drawRoom(room, jobsByDiv.get(room.div.id) || [], hidden, overlays);
       }
-      this._drawTrees(false);
+      if (this._grounded()) this._drawTrees(false);
 
       // Partikel
       for (const p of this.particles) {
@@ -515,9 +688,328 @@
       this._pendingTags = [];
       overlays.sort((a, b) => (a.prio || 0) - (b.prio || 0));
       for (const o of overlays) o.draw();
+      // Keadaan kosong: lantai bernomor tanpa divisi.
+      if (this.view === 'floor' && this.floor !== ROOF && !order.length) {
+        c.fillStyle = '#334155';
+        c.font = '600 15px system-ui, sans-serif';
+        c.textAlign = 'center';
+        c.fillText(`Lantai ${this.floor} belum berisi divisi.`, w / 2, h / 2);
+        c.textAlign = 'start';
+      }
+    }
+
+    // Langit biru dengan awan yang melayang pelan (lantai di atas lantai dasar). Makin tinggi, makin pekat.
+    _drawSky() {
+      const c = this.ctx;
+      const { w, h } = this;
+      const k = this.floor === ROOF ? 1 : Math.min(1, (this.floor - 1) / Math.max(2, this.floorCount || 2));
+      const g = c.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, mix('#6fbcf0', '#2d86dc', k));
+      g.addColorStop(1, mix('#d5ecfb', '#9fd0f5', k));
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+      if (!this._clouds) {
+        let seed = 11;
+        const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+        // Posisi awal, ketinggian (pecahan layar), skala, kecepatan (px/dtk)
+        this._clouds = Array.from({ length: 7 }, () => ({ p: rnd(), y: 0.06 + rnd() * 0.5, s: 0.7 + rnd() * 0.9, v: 4 + rnd() * 7 }));
+      }
+      const t = REDUCED_MOTION ? 0 : this.t;
+      c.fillStyle = 'rgba(255,255,255,.9)';
+      for (const cl of this._clouds) {
+        const span = w + 360 * cl.s;
+        const x = ((cl.p * span + t * cl.v) % span) - 180 * cl.s;
+        const y = cl.y * h;
+        const s = cl.s;
+        c.beginPath();
+        c.arc(x, y, 22 * s, 0, Math.PI * 2);
+        c.arc(x + 26 * s, y - 12 * s, 28 * s, 0, Math.PI * 2);
+        c.arc(x + 58 * s, y - 4 * s, 24 * s, 0, Math.PI * 2);
+        c.arc(x + 84 * s, y + 4 * s, 18 * s, 0, Math.PI * 2);
+        c.rect(x, y + 2 * s, 84 * s, 20 * s);
+        c.fill();
+      }
+    }
+
+    // Lantai atas dan Atap: pelat tebal, dinding beton, monitor di dinding, dan lift. Tanpa taman.
+    _drawPlate() {
+      const c = this.ctx;
+      const { x0, y0, x1, y1 } = this.building;
+      const GH = FLOOR_WALL;
+      const T = 0.7;
+      this.box(x0, y0, -34, x1 - x0, y1 - y0, 34, '#8a95a5', { top: '#d6dde6', faceX: '#6b7686', faceY: '#97a2b2' });
+      this._drawRightWall();
+      this._drawLeftWall();
+      this._drawSlotTraces();
+    }
+
+    // Dinding beton kanan (bidang y = y0): monitor analitik lantai dan lift. Muka dalamnya tepat di batas pelat.
+    _drawRightWall() {
+      const c = this.ctx;
+      const { x0, y0, x1 } = this.building;
+      const T = 0.7;
+      this.box(x0, y0 - T, 0, x1 - x0, T, FLOOR_WALL, '#b9c1cc', { top: '#dde2e8', faceY: '#b9c1cc', faceX: '#a2abb8' });
+      c.strokeStyle = 'rgba(15,23,42,.10)';
+      c.lineWidth = 1;
+      c.beginPath();
+      for (let x = x0 + 4; x < x1 - 0.1; x += 4) {
+        const a = P(x, y0, 0), b = P(x, y0, FLOOR_WALL);
+        c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      }
+      c.stroke();
+      if (this.floor !== ROOF) this._drawAnalyticsDisplay();
+      this._drawLift();
+    }
+
+    // Dinding beton kiri (bidang x = x0): monitor nama perusahaan. Hanya lantai 2 ke atas dan Atap;
+    // di lantai dasar sisi kiri berupa kaca dengan papan reklame di belakangnya.
+    _drawLeftWall() {
+      const c = this.ctx;
+      const { x0, y0, y1 } = this.building;
+      const T = 0.7;
+      this.box(x0 - T, y0 - T, 0, T, y1 - y0 + T, FLOOR_WALL, '#a9b2bf', { top: '#dde2e8', faceX: '#a9b2bf', faceY: '#9099a6' });
+      c.strokeStyle = 'rgba(15,23,42,.10)';
+      c.lineWidth = 1;
+      c.beginPath();
+      for (let y = y0 + 4; y < y1 - 0.1; y += 4) {
+        const a = P(x0, y, 0), b = P(x0, y, FLOOR_WALL);
+        c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      }
+      c.stroke();
+      this._drawCompanyDisplay();
+    }
+
+    // Layar LED nama perusahaan di dinding kiri, tampilannya sama dengan papan reklame lantai dasar
+    // (ON AIR, teks berjalan, titik LED) tetapi lebih lebar dan menjulang hampir setinggi dinding.
+    _drawCompanyDisplay() {
+      const { y0, y1, x0 } = this.building;
+      const TOP_GAP = 20; // jarak layar dari puncak dinding
+      const H = 216;
+      const wt = Math.min(22, Math.floor(y1 - y0) - 4);
+      const zTop = FLOOR_WALL - TOP_GAP;
+      this._planeX(x0, (y0 + y1) / 2 + wt / 2, zTop, wt, H, (g, W, Hh) => {
+        this._companyFace(g, W, Hh);
+        // Bingkai gelap di tepi layar
+        g.strokeStyle = '#0b1220';
+        g.lineWidth = 6;
+        g.strokeRect(3, 3, W - 6, Hh - 6);
+      });
+    }
+
+    // Monitor analitik di dinding kanan, gaya LED yang sama dengan papan nama perusahaan: kiri total views
+    // lantai (dan nama lantai bila diisi), kanan daftar divisi di lantai itu dengan views masing-masing.
+    _drawAnalyticsDisplay() {
+      const { x0, y0 } = this.building;
+      const rooms = this.rooms.filter((r) => r.floor === this.floor).sort((a, b) => a.slot - b.slot);
+      const stats = rooms.map((r) => ({ name: r.div.name || '', color: r.color, v: this.jobs.filter((j) => j.divisionId === r.div.id).reduce((a, j) => a + viewsOf(j), 0) }));
+      const total = stats.reduce((a, d) => a + d.v, 0);
+      const f = this.floorNames[this.floor];
+      const name = f && f.name ? f.name : '';
+      const co = (this.settings && this.settings.company) || {};
+      const col = /^#[0-9a-f]{6}$/i.test(co.color || '') ? co.color : '#22d3ee';
+      const t = this.t;
+      const wt = 17;
+      this._plane(x0 + 9, y0, FLOOR_WALL - 20, wt, 216, (g, W, H) => {
+        const TOP = 14, BOT = 22;
+        // Latar layar
+        const bg = g.createLinearGradient(0, 0, 0, H);
+        bg.addColorStop(0, '#020617');
+        bg.addColorStop(1, shade(col, -0.82));
+        g.fillStyle = bg;
+        g.fillRect(0, 0, W, H);
+        // Garis atas: nomor lantai dan jam
+        g.fillStyle = shade(col, -0.6);
+        g.fillRect(0, 0, W, TOP);
+        g.font = '700 8px system-ui, sans-serif';
+        g.textAlign = 'left';
+        g.fillStyle = '#e2e8f0';
+        g.fillText(this.floor === ROOF ? 'ATAP' : `LANTAI ${this.floor}`, 10, 10);
+        g.textAlign = 'right';
+        g.fillText(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), W - 8, 10);
+        // Kiri: total views
+        const split = Math.round(W * 0.38);
+        const mid = TOP + (H - TOP - BOT) / 2;
+        g.fillStyle = shade(col, -0.45);
+        g.fillRect(split, TOP + 14, 2, H - TOP - BOT - 28);
+        g.textAlign = 'center';
+        const cx = split / 2;
+        if (name) {
+          g.font = '700 16px system-ui, sans-serif';
+          g.fillStyle = shade(col, 0.5);
+          let nm = name;
+          while (nm.length > 3 && g.measureText(nm).width > split - 24) nm = nm.slice(0, -1);
+          g.fillText(nm === name ? nm : `${nm}...`, cx, mid - 40);
+        }
+        let fs = 60;
+        const num = total ? fmtViews(total) : '0';
+        g.font = `800 ${fs}px system-ui, sans-serif`;
+        while (fs > 20 && g.measureText(num).width > split - 24) {
+          fs -= 2;
+          g.font = `800 ${fs}px system-ui, sans-serif`;
+        }
+        g.shadowColor = col;
+        g.shadowBlur = total ? 12 + Math.sin(t * 2) * 5 : 0;
+        const tg = g.createLinearGradient(0, mid - fs, 0, mid + 6);
+        tg.addColorStop(0, total ? shade(col, 0.65) : '#64748b');
+        tg.addColorStop(1, total ? col : '#475569');
+        g.fillStyle = tg;
+        g.fillText(num, cx, mid + fs * 0.3);
+        g.shadowBlur = 0;
+        g.font = '600 12px system-ui, sans-serif';
+        g.fillStyle = '#94a3b8';
+        g.fillText('total views lantai ini', cx, mid + fs * 0.3 + 22);
+        // Kanan: daftar divisi
+        const lx = split + 20, rx = W - 22;
+        g.textAlign = 'left';
+        if (!stats.length) {
+          g.font = '600 14px system-ui, sans-serif';
+          g.fillStyle = '#64748b';
+          g.fillText('Belum ada divisi di lantai ini.', lx, mid + 5);
+        } else {
+          const areaH = H - TOP - BOT - 16;
+          const rowH = Math.min(30, areaH / stats.length);
+          const rf = Math.max(9, Math.min(15, Math.round(rowH * 0.6)));
+          const y00 = TOP + 8 + (areaH - rowH * stats.length) / 2;
+          stats.forEach((d, i) => {
+            const y = y00 + i * rowH + rowH / 2;
+            g.fillStyle = d.color;
+            g.fillRect(lx, y - 4, 8, 8);
+            g.font = `700 ${rf}px system-ui, sans-serif`;
+            g.textAlign = 'right';
+            g.fillStyle = d.v ? shade(col, 0.6) : '#64748b';
+            const val = d.v ? fmtViews(d.v) : '0';
+            g.fillText(val, rx, y + rf * 0.35);
+            const room = rx - lx - 20 - g.measureText(val).width - 10;
+            g.textAlign = 'left';
+            g.font = `600 ${rf}px system-ui, sans-serif`;
+            g.fillStyle = '#cbd5e1';
+            let nm = d.name;
+            while (nm.length > 3 && g.measureText(nm).width > room) nm = nm.slice(0, -1);
+            g.fillText(nm === d.name ? nm : `${nm}...`, lx + 16, y + rf * 0.35);
+            if (i < stats.length - 1) {
+              g.fillStyle = shade(col, -0.7);
+              g.fillRect(lx, y + rowH / 2 - 0.5, rx - lx, 1);
+            }
+          });
+        }
+        // Teks berjalan di bawah
+        const ticker = `${name ? name + '     •     ' : ''}${stats.length} divisi     •     ${total ? fmtViews(total) : '0'} total views     •     `;
+        g.font = '600 12px system-ui, sans-serif';
+        const tw = g.measureText(ticker).width;
+        g.save();
+        g.beginPath();
+        g.rect(0, H - BOT, W, BOT);
+        g.clip();
+        g.fillStyle = 'rgba(0,0,0,.45)';
+        g.fillRect(0, H - BOT, W, BOT);
+        g.fillStyle = shade(col, 0.5);
+        g.textAlign = 'left';
+        const off = REDUCED_MOTION ? 0 : (t * 40) % tw;
+        for (let x = -off; x < W; x += tw) g.fillText(ticker, x, H - 7);
+        g.restore();
+        // Titik LED dan bingkai
+        g.fillStyle = this._ledPattern();
+        g.fillRect(0, 0, W, H);
+        g.strokeStyle = '#0b1220';
+        g.lineWidth = 6;
+        g.strokeRect(3, 3, W - 6, H - 6);
+      });
+    }
+
+    // Lift di dinding kanan: indikator digital di atas pintu. Pintu membuka tak lama setelah lantai berganti
+    // dan sesekali sendiri; selama berpindah, indikator menunjukkan arah.
+    _drawLift() {
+      const { x1, y0 } = this.building;
+      const t = this.t;
+      const wt = 2.5;
+      const lx = x1 - 3.25;
+      const travelling = !REDUCED_MOTION && this._lift && t - this._lift.t0 < 1.0;
+      const ta = this._lift ? this._lift.t0 + 1.0 : 0;
+      const p = (((t - ta) % 14) + 14) % 14;
+      const open = REDUCED_MOTION || travelling ? 0 : p < 0.6 ? p / 0.6 : p < 2.6 ? 1 : p < 3.2 ? 1 - (p - 2.6) / 0.6 : 0;
+      this._plane(lx - 0.35, y0, 124, wt + 0.7, 124, (g, W, H) => {
+        g.fillStyle = '#566170';
+        g.fillRect(0, 0, W, H);
+        const ix = 8, iy = 8, iw = W - 16, ih = H - iy;
+        const car = g.createLinearGradient(0, iy, 0, H);
+        car.addColorStop(0, '#fff1bd');
+        car.addColorStop(1, '#d9b45a');
+        g.fillStyle = car;
+        g.fillRect(ix, iy, iw, ih);
+        const half = iw / 2;
+        const pw = half * (1 - open);
+        g.fillStyle = '#c3cbd5';
+        g.fillRect(ix, iy, pw, ih);
+        g.fillRect(ix + iw - pw, iy, pw, ih);
+        g.fillStyle = '#8b95a3';
+        g.fillRect(ix + pw - 1, iy, 1.5, ih);
+        g.fillRect(ix + iw - pw - 0.5, iy, 1.5, ih);
+        g.fillStyle = '#3b4452';
+        g.fillRect(ix, H - 3, iw, 3);
+      });
+      this._plane(lx, y0, 154, wt, 26, (g, W, H) => {
+        g.fillStyle = '#0b0f14';
+        g.fillRect(0, 0, W, H);
+        g.strokeStyle = '#475569';
+        g.strokeRect(0.5, 0.5, W - 1, H - 1);
+        g.fillStyle = '#fbbf24';
+        if (travelling) {
+          const up = this._lift.dir < 0;
+          g.beginPath();
+          if (up) { g.moveTo(W / 2, 5); g.lineTo(W / 2 - 8, H - 6); g.lineTo(W / 2 + 8, H - 6); }
+          else { g.moveTo(W / 2, H - 5); g.lineTo(W / 2 - 8, 6); g.lineTo(W / 2 + 8, 6); }
+          g.closePath();
+          g.fill();
+        } else {
+          g.font = '700 17px ui-monospace, Menlo, monospace';
+          g.textAlign = 'center';
+          g.fillText(this.floor === ROOF ? 'ATAP' : String(this.floor), W / 2, H - 7);
+        }
+      });
+    }
+
+    // Grid kosong pada lantai bernomor: garis putus-putus dan tulisan di lantai; bisa diklik untuk menambah divisi.
+    _drawSlotTraces() {
+      const c = this.ctx;
+      if (this.view !== 'floor' || this.floor === ROOF) return;
+      const taken = new Set(this.rooms.filter((r) => r.floor === this.floor).map((r) => r.slot));
+      for (let s = 0; s < 9; s++) {
+        if (taken.has(s)) continue;
+        const ox = (s % 3) * (RW + GAP);
+        const oy = Math.floor(s / 3) * (RD + GAP);
+        const q = [P(ox, oy), P(ox + RW, oy), P(ox + RW, oy + RD), P(ox, oy + RD)];
+        const hover = this.hoverSlot === `${this.floor}:${s}`;
+        c.save();
+        c.beginPath();
+        c.moveTo(q[0].x, q[0].y);
+        for (let i = 1; i < 4; i++) c.lineTo(q[i].x, q[i].y);
+        c.closePath();
+        if (hover) {
+          c.fillStyle = 'rgba(99,102,241,.2)';
+          c.fill();
+        }
+        c.setLineDash([6, 5]);
+        c.strokeStyle = hover ? 'rgba(79,70,229,.9)' : 'rgba(71,85,105,.5)';
+        c.lineWidth = 1.5;
+        c.stroke();
+        // Tulisan terbaring di lantai, searah sumbu x.
+        const m = P(ox + RW / 2, oy + RD / 2);
+        c.translate(m.x, m.y);
+        c.transform(1, 0.5, -1, 0.5, 0, 0);
+        c.textAlign = 'center';
+        c.fillStyle = hover ? '#4338ca' : 'rgba(51,65,85,.85)';
+        c.font = '800 26px system-ui, sans-serif';
+        c.fillText('Tambah divisi', 0, 0);
+        c.fillStyle = hover ? '#4f46e5' : 'rgba(71,85,105,.8)';
+        c.font = '600 14px system-ui, sans-serif';
+        c.fillText('Klik grid kosong ini', 0, 22);
+        c.restore();
+        this.hits.push({ poly: q.map((p) => this.toScreen(p.x, p.y)), emptySlot: true, floor: this.floor, slot: s });
+      }
     }
 
     _drawGround() {
+      if (!this._grounded()) return this._drawPlate();
       const c = this.ctx;
       const { x0, y0, x1, y1 } = this.building;
       // Petak rumput lebih terang/gelap agar terasa luas
@@ -539,14 +1031,17 @@
       this._drawBillboard();
       // Pelat lantai gedung
       this.box(x0, y0, -14, x1 - x0, y1 - y0, 14, '#94a3b8', { top: '#d6dde6', faceX: '#7c8a9c', faceY: '#a3b0c0' });
+      this._drawSlotTraces();
       // Dinding kaca gedung (sisi belakang)
-      const GH = WALL_H + 40;
+      const GH = this.view === 'floor' ? FLOOR_WALL : WALL_H + 40;
       const glass = 'rgba(186,230,253,0.45)';
-      this.poly([P(x0, y0, 0), P(x1, y0, 0), P(x1, y0, GH), P(x0, y0, GH)], glass);
+      const fl = this.view === 'floor';
+      if (fl) this._drawRightWall(); // sisi kanan mengikuti dinding lantai lain
+      else this.poly([P(x0, y0, 0), P(x1, y0, 0), P(x1, y0, GH), P(x0, y0, GH)], glass);
       this.poly([P(x0, y0, 0), P(x0, y1, 0), P(x0, y1, GH), P(x0, y0, GH)], 'rgba(147,197,253,0.4)');
       c.strokeStyle = 'rgba(71,85,105,.55)';
       c.lineWidth = 1.5;
-      for (let x = x0; x <= x1 + 0.01; x += 2) {
+      for (let x = x0; !fl && x <= x1 + 0.01; x += 2) {
         const a = P(x, y0, 0), b = P(x, y0, GH);
         c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
       }
@@ -556,7 +1051,7 @@
       }
       for (const zz of [0, GH]) {
         const a = P(x0, y1, zz), b = P(x0, y0, zz), d = P(x1, y0, zz);
-        c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.lineTo(d.x, d.y); c.stroke();
+        c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); if (!fl) c.lineTo(d.x, d.y); c.stroke();
       }
       // Keset pintu masuk
       this.poly([P(x1 - 0.8, my - 0.8), P(x1, my - 0.8), P(x1, my + 0.8), P(x1 - 0.8, my + 0.8)], '#7c2d12');
@@ -867,6 +1362,80 @@
       return img.complete && img.naturalWidth ? img : null;
     }
 
+    // Layar LED nama perusahaan (dipakai papan reklame lantai dasar dan monitor dinding lantai atas).
+    // Ukuran nama menyesuaikan tinggi layar; semua posisi lain relatif terhadap W dan H.
+    _companyFace(g, W, H) {
+      const co = (this.settings && this.settings.company) || { name: 'Kantor Digital', tagline: '', color: '#22d3ee' };
+      const col = /^#[0-9a-f]{6}$/i.test(co.color || '') ? co.color : '#22d3ee';
+      const t = this.t;
+      const done = this.jobs.filter((j) => j.status === 'done').length;
+      const running = this.jobs.filter((j) => j.status === 'running').length;
+      // Latar layar
+      const bg = g.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#020617');
+      bg.addColorStop(1, shade(col, -0.82));
+      g.fillStyle = bg;
+      g.fillRect(0, 0, W, H);
+      // Garis atas: status
+      g.fillStyle = shade(col, -0.6);
+      g.fillRect(0, 0, W, 14);
+      g.font = '700 8px system-ui, sans-serif';
+      g.textAlign = 'left';
+      g.fillStyle = Math.sin(t * 4) > 0 ? '#ef4444' : '#7f1d1d';
+      g.beginPath();
+      g.arc(9, 7, 3, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#e2e8f0';
+      g.fillText('ON AIR', 16, 10);
+      g.textAlign = 'right';
+      g.fillText(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), W - 8, 10);
+      // Nama perusahaan (ukuran menyesuaikan panjang)
+      let fs = Math.round(Math.min(96, Math.max(40, H * 0.43)));
+      g.font = `800 ${fs}px system-ui, sans-serif`;
+      while (fs > 16 && g.measureText(co.name).width > W - 28) {
+        fs -= 2;
+        g.font = `800 ${fs}px system-ui, sans-serif`;
+      }
+      g.textAlign = 'center';
+      g.shadowColor = col;
+      g.shadowBlur = 12 + Math.sin(t * 2) * 5;
+      const tg = g.createLinearGradient(0, 30, 0, 30 + fs);
+      tg.addColorStop(0, shade(col, 0.65));
+      tg.addColorStop(1, col);
+      g.fillStyle = tg;
+      g.fillText(co.name, W / 2, 20 + (H - 44) / 2 + fs * 0.36);
+      g.shadowBlur = 0;
+      // Teks berjalan: slogan + angka kantor
+      const ticker = `${co.tagline ? co.tagline + '     •     ' : ''}✔ ${done} video selesai     •     ⚙️ ${running} sedang dikerjakan     •     🏷️ ${this.divisions.length} divisi     •     `;
+      g.font = '600 12px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+      const tw = g.measureText(ticker).width;
+      g.save();
+      g.beginPath();
+      g.rect(0, H - 22, W, 22);
+      g.clip();
+      g.fillStyle = 'rgba(0,0,0,.45)';
+      g.fillRect(0, H - 22, W, 22);
+      g.fillStyle = shade(col, 0.5);
+      g.textAlign = 'left';
+      const off = (t * 40) % tw;
+      for (let x = -off; x < W; x += tw) g.fillText(ticker, x, H - 7);
+      g.restore();
+      // Kilau lewat sesekali
+      const k = (t % 7) / 7;
+      if (k < 0.25) {
+        const sx = -60 + (k / 0.25) * (W + 120);
+        const sg = g.createLinearGradient(sx - 30, 0, sx + 30, 0);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(0.5, 'rgba(255,255,255,0.18)');
+        sg.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = sg;
+        g.fillRect(0, 0, W, H);
+      }
+      // Titik LED
+      g.fillStyle = this._ledPattern();
+      g.fillRect(0, 0, W, H);
+    }
+
     _drawBillboard() {
       const c = this.ctx;
       const bb = this.billboard;
@@ -875,80 +1444,24 @@
       const col = /^#[0-9a-f]{6}$/i.test(co.color || '') ? co.color : '#22d3ee';
       const t = this.t;
       // Tiang & rangka
-      for (const px of [bb.x + bb.w * 0.22, bb.x + bb.w * 0.78 - 0.45]) this.box(px, bb.y - 0.1, 0, 0.45, 0.45, bb.z, '#64748b', { top: '#94a3b8' });
-      this.box(bb.x + bb.w * 0.15, bb.y - 0.05, bb.z - 14, bb.w * 0.7, 0.35, 6, '#475569');
-      this.box(bb.x - 0.25, bb.y, bb.z - 8, bb.w + 0.5, 0.5, bb.h + 16, '#0f172a', { top: '#334155', faceX: '#111827', faceY: '#1e293b' });
-      const done = this.jobs.filter((j) => j.status === 'done').length;
-      const running = this.jobs.filter((j) => j.status === 'running').length;
-      this._plane(bb.x, bb.y + 0.51, bb.z + bb.h, bb.w, bb.h, (g, W, H) => {
-        // Latar layar
-        const bg = g.createLinearGradient(0, 0, 0, H);
-        bg.addColorStop(0, '#020617');
-        bg.addColorStop(1, shade(col, -0.82));
-        g.fillStyle = bg;
-        g.fillRect(0, 0, W, H);
-        // Garis atas: status
-        g.fillStyle = shade(col, -0.6);
-        g.fillRect(0, 0, W, 14);
-        g.font = '700 8px system-ui, sans-serif';
-        g.textAlign = 'left';
-        g.fillStyle = Math.sin(t * 4) > 0 ? '#ef4444' : '#7f1d1d';
-        g.beginPath();
-        g.arc(9, 7, 3, 0, Math.PI * 2);
-        g.fill();
-        g.fillStyle = '#e2e8f0';
-        g.fillText('ON AIR', 16, 10);
-        g.textAlign = 'right';
-        g.fillText(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), W - 8, 10);
-        // Nama perusahaan (ukuran menyesuaikan panjang)
-        let fs = 56;
-        g.font = `800 ${fs}px system-ui, sans-serif`;
-        while (fs > 16 && g.measureText(co.name).width > W - 28) {
-          fs -= 2;
-          g.font = `800 ${fs}px system-ui, sans-serif`;
-        }
-        g.textAlign = 'center';
-        g.shadowColor = col;
-        g.shadowBlur = 12 + Math.sin(t * 2) * 5;
-        const tg = g.createLinearGradient(0, 30, 0, 30 + fs);
-        tg.addColorStop(0, shade(col, 0.65));
-        tg.addColorStop(1, col);
-        g.fillStyle = tg;
-        g.fillText(co.name, W / 2, 20 + (H - 44) / 2 + fs * 0.36);
-        g.shadowBlur = 0;
-        // Teks berjalan: slogan + angka kantor
-        const ticker = `${co.tagline ? co.tagline + '     •     ' : ''}✔ ${done} video selesai     •     ⚙️ ${running} sedang dikerjakan     •     🏷️ ${this.divisions.length} divisi     •     `;
-        g.font = '600 12px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
-        const tw = g.measureText(ticker).width;
-        g.save();
-        g.beginPath();
-        g.rect(0, H - 22, W, 22);
-        g.clip();
-        g.fillStyle = 'rgba(0,0,0,.45)';
-        g.fillRect(0, H - 22, W, 22);
-        g.fillStyle = shade(col, 0.5);
-        g.textAlign = 'left';
-        const off = (t * 40) % tw;
-        for (let x = -off; x < W; x += tw) g.fillText(ticker, x, H - 7);
-        g.restore();
-        // Kilau lewat sesekali
-        const k = (t % 7) / 7;
-        if (k < 0.25) {
-          const sx = -60 + (k / 0.25) * (W + 120);
-          const sg = g.createLinearGradient(sx - 30, 0, sx + 30, 0);
-          sg.addColorStop(0, 'rgba(255,255,255,0)');
-          sg.addColorStop(0.5, 'rgba(255,255,255,0.18)');
-          sg.addColorStop(1, 'rgba(255,255,255,0)');
-          g.fillStyle = sg;
-          g.fillRect(0, 0, W, H);
-        }
-        // Titik LED
-        g.fillStyle = this._ledPattern();
-        g.fillRect(0, 0, W, H);
-      });
+      const X = bb.orient === 'x';
+      for (const k of [bb.w * 0.22, bb.w * 0.78 - 0.45]) {
+        if (X) this.box(bb.x - 0.1, bb.y + k, 0, 0.45, 0.45, bb.z, '#64748b', { top: '#94a3b8' });
+        else this.box(bb.x + k, bb.y - 0.1, 0, 0.45, 0.45, bb.z, '#64748b', { top: '#94a3b8' });
+      }
+      if (X) {
+        this.box(bb.x - 0.05, bb.y + bb.w * 0.15, bb.z - 14, 0.35, bb.w * 0.7, 6, '#475569');
+        this.box(bb.x, bb.y - 0.25, bb.z - 8, 0.5, bb.w + 0.5, bb.h + 16, '#0f172a', { top: '#334155', faceX: '#1e293b', faceY: '#111827' });
+      } else {
+        this.box(bb.x + bb.w * 0.15, bb.y - 0.05, bb.z - 14, bb.w * 0.7, 0.35, 6, '#475569');
+        this.box(bb.x - 0.25, bb.y, bb.z - 8, bb.w + 0.5, 0.5, bb.h + 16, '#0f172a', { top: '#334155', faceX: '#111827', faceY: '#1e293b' });
+      }
+      const face = (g, W, H) => this._companyFace(g, W, H);
+      if (X) this._planeX(bb.x + 0.51, bb.y + bb.w, bb.z + bb.h, bb.w, bb.h, face);
+      else this._plane(bb.x, bb.y + 0.51, bb.z + bb.h, bb.w, bb.h, face);
       // Lampu sorot di bawah layar
       for (const fx of [0.25, 0.75]) {
-        const lp = P(bb.x + bb.w * fx, bb.y + 0.6, bb.z - 8);
+        const lp = X ? P(bb.x + 0.6, bb.y + bb.w * fx, bb.z - 8) : P(bb.x + bb.w * fx, bb.y + 0.6, bb.z - 8);
         const lg = c.createRadialGradient(lp.x, lp.y, 2, lp.x, lp.y - 40, 70);
         lg.addColorStop(0, 'rgba(255,255,220,0.35)');
         lg.addColorStop(1, 'rgba(255,255,220,0)');
@@ -963,7 +1476,11 @@
         c.fillRect(lp.x - 4, lp.y - 2, 8, 4);
       }
       const ys = bb.y + 0.51;
-      const corners = [P(bb.x, ys, bb.z), P(bb.x + bb.w, ys, bb.z), P(bb.x + bb.w, ys, bb.z + bb.h), P(bb.x, ys, bb.z + bb.h)].map((q) => this.toScreen(q.x, q.y));
+      const xs = bb.x + 0.51;
+      const quad = X
+        ? [P(xs, bb.y + bb.w, bb.z), P(xs, bb.y, bb.z), P(xs, bb.y, bb.z + bb.h), P(xs, bb.y + bb.w, bb.z + bb.h)]
+        : [P(bb.x, ys, bb.z), P(bb.x + bb.w, ys, bb.z), P(bb.x + bb.w, ys, bb.z + bb.h), P(bb.x, ys, bb.z + bb.h)];
+      const corners = quad.map((q) => this.toScreen(q.x, q.y));
       this.hits.push({ poly: corners, billboard: true });
     }
 
@@ -1867,7 +2384,7 @@
         if (pointers.size === 1) down = { x: e.offsetX, y: e.offsetY, moved: 0 };
         if (pointers.size === 2) {
           const [a, b] = [...pointers.values()];
-          pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.cam.zoom };
+          pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.cam.zoom, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
         }
       });
       cv.addEventListener('pointermove', (e) => {
@@ -1877,7 +2394,14 @@
         if (pointers.size === 2 && pinch) {
           const [a, b] = [...pointers.values()];
           const d = Math.hypot(a.x - b.x, a.y - b.y);
-          this._zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, (pinch.zoom * d) / pinch.d / this.cam.zoom);
+          const mx = (a.x + b.x) / 2;
+          const my = (a.y + b.y) / 2;
+          // Dua jari bergeser = geser layar; jarak jari berubah = zoom.
+          this.cam.x -= (mx - pinch.mx) / this.cam.zoom;
+          this.cam.y -= (my - pinch.my) / this.cam.zoom;
+          pinch.mx = mx;
+          pinch.my = my;
+          this._zoomAt(mx, my, (pinch.zoom * d) / pinch.d / this.cam.zoom);
           if (down) down.moved = 99;
           return;
         }
@@ -1888,6 +2412,7 @@
           this.cam.x -= dx / this.cam.zoom;
           this.cam.y -= dy / this.cam.zoom;
           this.userMoved = true;
+          this._clampCam();
           cv.style.cursor = 'grabbing';
         }
       });
@@ -1901,6 +2426,22 @@
         }
       };
       cv.addEventListener('pointerup', up);
+      // Sorot grid kosong yang ditunjuk kursor (hanya saat tidak menyeret).
+      cv.addEventListener('pointermove', (e) => {
+        if (e.buttons) return;
+        let key = null;
+        for (const h of [...this.hits].reverse()) {
+          if (h.poly && pointInPoly(e.offsetX, e.offsetY, h.poly)) {
+            if (h.emptySlot) key = `${h.floor}:${h.slot}`;
+            break;
+          }
+        }
+        this.hoverSlot = key;
+        cv.style.cursor = key ? 'pointer' : '';
+      });
+      cv.addEventListener('pointerleave', () => {
+        this.hoverSlot = null;
+      });
       cv.addEventListener('pointercancel', (e) => {
         pointers.delete(e.pointerId);
         down = null;
@@ -1910,19 +2451,46 @@
         'wheel',
         (e) => {
           e.preventDefault();
-          this._zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015));
+          if (e.ctrlKey || e.metaKey) {
+            // Cubit di trackpad (dikirim browser sebagai Ctrl + scroll) atau Ctrl + scroll mouse: zoom.
+            const dy = Math.max(-30, Math.min(30, e.deltaY));
+            this._zoomAt(e.offsetX, e.offsetY, Math.exp(-dy * 0.01));
+          } else {
+            // Scroll mouse atau geser dua jari di trackpad: geser layar.
+            this.cam.x += e.deltaX / this.cam.zoom;
+            this.cam.y += e.deltaY / this.cam.zoom;
+            this.userMoved = true;
+            this._clampCam();
+          }
         },
         { passive: false },
       );
+      // Safari mengirim cubit trackpad sebagai gesture event, bukan wheel.
+      let gz = null;
+      cv.addEventListener('gesturestart', (e) => {
+        e.preventDefault();
+        gz = this.cam.zoom;
+      });
+      cv.addEventListener('gesturechange', (e) => {
+        e.preventDefault();
+        if (gz === null) return;
+        const r = cv.getBoundingClientRect();
+        this._zoomAt(e.clientX - r.left, e.clientY - r.top, (gz * e.scale) / this.cam.zoom);
+      });
+      cv.addEventListener('gestureend', () => {
+        gz = null;
+      });
     }
 
     _zoomAt(sx, sy, factor) {
       const before = this.toWorld(sx, sy);
-      this.cam.zoom = Math.max(0.25, Math.min(3, this.cam.zoom * factor));
+      // Mode per lantai: batas bawah ditentukan _clampCam (ukuran lantai penuh), bukan angka tetap.
+      this.cam.zoom = Math.max(this.view === 'floor' ? 0.05 : 0.25, Math.min(3, this.cam.zoom * factor));
       const after = this.toWorld(sx, sy);
       this.cam.x += before.x - after.x;
       this.cam.y += before.y - after.y;
       this.userMoved = true;
+      this._clampCam();
     }
 
     _click(x, y) {
@@ -1949,6 +2517,7 @@
       if (near((h) => h.server)) return call('onSelectServer');
       for (const h of [...this.hits].reverse()) {
         if (h.poly && pointInPoly(x, y, h.poly)) {
+          if (h.emptySlot) return call('onSelectEmptySlot', h.floor, h.slot);
           if (h.billboard) return call('onSelectBillboard');
           if (h.server) return call('onSelectServer');
           if (h.ceo) return this.opts.onSelectCeo && this.opts.onSelectCeo();
