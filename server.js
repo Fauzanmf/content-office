@@ -14,6 +14,7 @@ const { Assistant } = require('./lib/assistant');
 const { Secrets } = require('./lib/secrets');
 const { AppSetup } = require('./lib/appsetup');
 const { createAdapters, PLATFORMS, PLATFORM_IDS } = require('./lib/social');
+const { PRIVACY_LEVELS } = require('./lib/social/tiktok');
 const { Publisher, publicPublish, validTz, validateQueues } = require('./lib/publisher');
 const { createNotifier } = require('./lib/notify');
 
@@ -174,7 +175,7 @@ function socialInfo() {
     secrets: secrets.available,
     publicUrl: cfg.publicUrl || null,
     setup: appSetup.info(),
-    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured) })),
+    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured), canWithdraw: !!(adapters[p.id] && typeof adapters[p.id].remove === 'function') })),
     uploading: [...publisher.active],
   };
 }
@@ -296,7 +297,12 @@ function cleanSocial(b) {
   }
   if (b.visibility !== undefined) {
     out.visibility = {};
-    for (const [p, v] of Object.entries(b.visibility || {})) if (PLATFORM_IDS.includes(p) && ['public', 'unlisted', 'private'].includes(v)) out.visibility[p] = v;
+    const allowed = { tiktok: PRIVACY_LEVELS };
+    for (const [p, v] of Object.entries(b.visibility || {})) if (PLATFORM_IDS.includes(p) && (allowed[p] || ['public', 'unlisted', 'private']).includes(v)) out.visibility[p] = v;
+  }
+  if (b.tiktokMode !== undefined) {
+    if (!['direct', 'inbox'].includes(b.tiktokMode)) throw bad('Mode TikTok harus "direct" atau "inbox"');
+    out.tiktokMode = b.tiktokMode;
   }
   for (const k of ['madeForKids', 'aiLabel', 'paused']) if (b[k] !== undefined) out[k] = !!b[k];
   if (b.template !== undefined) {
@@ -492,6 +498,18 @@ async function handle(req, res) {
       const r = await appSetup.resetYoutube((platform) => publisher.disconnectAll(platform));
       return send(res, 200, { ...socialInfo(), disconnected: r.disconnected });
     }
+    if (p === '/api/social/setup/tiktok' && req.method === 'PUT') {
+      appSetup.saveTiktok(await readJson(req));
+      return send(res, 200, socialInfo());
+    }
+    if (p === '/api/social/setup/tiktok' && req.method === 'DELETE') {
+      appSetup.clearTiktok();
+      return send(res, 200, socialInfo());
+    }
+    if (p === '/api/social/setup/tiktok/reset' && req.method === 'POST') {
+      const r = await appSetup.resetTiktok((platform) => publisher.disconnectAll(platform));
+      return send(res, 200, { ...socialInfo(), disconnected: r.disconnected });
+    }
     if (p === '/api/social/setup/policy' && req.method === 'PUT') {
       const b = await readJson(req);
       appSetup.setPolicyLinks({ privacyUrl: b.privacyUrl, termsUrl: b.termsUrl });
@@ -508,7 +526,7 @@ async function handle(req, res) {
     }
     const qm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish$/);
     if (qm && req.method === 'POST') return send(res, 200, publicJob(publisher.enqueue(qm[1])));
-    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(now|cancel|requeue|unqueue|assign|retry|meta)$/);
+    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(now|cancel|requeue|unqueue|assign|retry|meta|withdraw|republish)$/);
     if (pm) {
       const b = await readJson(req);
       const [, id, act] = pm;
@@ -523,6 +541,13 @@ async function handle(req, res) {
       else if (act === 'unqueue') job = publisher.unqueue(id);
       else if (act === 'assign') job = publisher.assign(id, String(b.queueId || ''));
       else if (act === 'retry') job = publisher.retry(id, PLATFORM_IDS.includes(b.platform) ? b.platform : undefined);
+      else if (act === 'republish') job = publisher.republish(id, b.platforms === 'all' || b.platforms === undefined ? 'all' : [].concat(b.platforms).filter((x) => PLATFORM_IDS.includes(x)));
+      else if (act === 'withdraw') {
+        // Aksi merusak: klien wajib mengirim confirm:true setelah dua langkah konfirmasi di layar.
+        if (b.confirm !== true) return send(res, 400, { error: 'Penarikan belum dikonfirmasi' });
+        const r = await publisher.withdraw(id, b.platforms === 'all' ? 'all' : [].concat(b.platforms || []).filter((x) => PLATFORM_IDS.includes(x)));
+        return send(res, 200, { job: publicJob(r.job), results: r.results });
+      }
       else return send(res, 405, { error: 'Metode tidak didukung' });
       return send(res, 200, publicJob(job));
     }

@@ -660,3 +660,161 @@ test('disconnectAll memutus semua divisi yang terhubung', async () => {
   assert.equal(ja.publish.stats.youtube, undefined);
   assert.equal(B.social.accounts.youtube.connected, false);
 });
+
+// ---------- TikTok: draf, statistik, kuota ----------
+function withTiktok(adapterResult) {
+  const env = setup();
+  const tt = createMockAdapter({ id: 'tiktok' }, { speed: 200, failRate: 0 });
+  tt.publish = async () => adapterResult;
+  env.pub.adapters.tiktok = tt;
+  const div = env.mkDiv('Tarian');
+  div.social.targets = ['tiktok'];
+  div.social.accounts.tiktok = { connected: true, accountId: 'OPEN1', name: '@tarian' };
+  env.secrets.save(div.id, 'tiktok', { accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3600e3, account: { id: 'OPEN1', name: '@tarian' } });
+  const job = env.mkJob(div, 'Judul uji');
+  fs.writeFileSync(path.join(job.dir, 'publikasi.json'), JSON.stringify({ tiktok: { caption: 'Halo #tiktok' } }));
+  return { ...env, div, job };
+}
+
+test('TikTok mode draf: target selesai sebagai draf, tanpa statistik dan tanpa tautan', async () => {
+  const { pub, job, div, until } = withTiktok({ postId: 'v_inbox_file~v2-1.1', url: null, draft: true, noStats: true });
+  pub.onQcReady(job);
+  await until(() => job.publish.targets.tiktok.status === 'done');
+  const t = job.publish.targets.tiktok;
+  assert.equal(t.draft, true);
+  assert.equal(t.noStats, true);
+  assert.equal(t.url, null);
+  assert.equal(job.publish.stats.tiktok, undefined, 'draf belum punya statistik');
+  assert.equal(job.activity, 'Selesai, terkirim ke draf');
+  assert.ok(job.log.some((l) => /draf TikTok/.test(l.text)));
+  assert.equal(div.social.accounts.tiktok.quota.uploads, 1);
+});
+
+test('TikTok: video privat (tanpa ID publik) tayang tanpa tautan dan tidak ikut penarikan statistik', async () => {
+  const { pub, job, until } = withTiktok({ postId: 'v_pub_file~v2-1.2', url: null, noStats: true });
+  pub.onQcReady(job);
+  await until(() => job.publish.targets.tiktok.status === 'done');
+  const t = job.publish.targets.tiktok;
+  assert.ok(!t.draft && t.noStats);
+  assert.equal(job.activity, 'Selesai, sudah tayang');
+  let asked = 0;
+  pub.adapters.tiktok.fetchStats = async () => (asked++, {});
+  await pub.statsTick(true);
+  assert.equal(asked, 0, 'publish_id bukan ID video: jangan ditanyakan ke video.query');
+});
+
+test('TikTok: kuota harian dihitung per hari UTC, YouTube per hari Pasifik', () => {
+  const { pub, div } = withTiktok({});
+  pub._countQuota(div, 'tiktok');
+  pub._countQuota(div, 'youtube');
+  assert.equal(div.social.accounts.tiktok.quota.day, new Date().toISOString().slice(0, 10));
+  assert.equal(div.social.accounts.youtube.quota.day, new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' }));
+});
+
+test('pengaturan default: TikTok memakai mode draf dan privasi "Hanya saya"', () => {
+  const div = { id: 'd', name: 'x', format: '9:16' };
+  const s = ensureSocial(div);
+  assert.equal(s.tiktokMode, 'inbox');
+  assert.equal(s.visibility.tiktok, 'SELF_ONLY');
+  assert.equal(s.visibility.youtube, 'public');
+  div.social.tiktokMode = 'direct';
+  assert.equal(ensureSocial(div).tiktokMode, 'direct', 'pilihan divisi dipertahankan');
+});
+
+// ---------- tarik dari penayangan ----------
+async function liveOnTwo() {
+  const env = setup();
+  const tt = createMockAdapter({ id: 'tiktok' }, { speed: 200, failRate: 0 }); // tanpa remove: TikTok tidak punya API hapus
+  delete tt.remove;
+  env.pub.adapters.tiktok = tt;
+  const removed = [];
+  const yt = env.pub.adapters.youtube;
+  yt.remove = async ({ postId }) => (removed.push(postId), { ok: true });
+  const div = env.mkDiv('Tarik');
+  div.social.targets = ['youtube', 'tiktok'];
+  await env.connect(div);
+  div.social.accounts.tiktok = { connected: true, accountId: 'T1', name: '@t' };
+  env.secrets.save(div.id, 'tiktok', { accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3600e3, account: { id: 'T1', name: '@t' } });
+  const job = env.mkJob(div, 'Judul tarik');
+  fs.writeFileSync(path.join(job.dir, 'publikasi.json'), JSON.stringify({ youtube: { title: 'Judul tarik', description: 'd' }, tiktok: { caption: 'c' } }));
+  env.pub.onQcReady(job);
+  await env.until(() => job.publish.status === 'published');
+  return { ...env, div, job, removed, yt };
+}
+
+test('tarik satu kanal: kanal lain tetap tayang dan status tetap tayang', async () => {
+  const { pub, job, removed } = await liveOnTwo();
+  const ytId = job.publish.targets.youtube.postId;
+  const r = await pub.withdraw(job.id, ['youtube']);
+  assert.equal(r.results.youtube.ok, true);
+  assert.equal(r.results.youtube.manual, false);
+  assert.deepEqual(removed, [ytId], 'YouTube dihapus lewat API');
+  assert.equal(job.publish.targets.youtube.status, 'withdrawn');
+  assert.equal(job.publish.targets.tiktok.status, 'done');
+  assert.equal(job.publish.status, 'published');
+});
+
+test('tarik semua kanal: video kembali ke rak berstatus ditarik, kanal tanpa API hanya ditandai', async () => {
+  const { pub, job, removed, calls } = await liveOnTwo();
+  const before = calls();
+  const r = await pub.withdraw(job.id, 'all');
+  assert.equal(r.results.tiktok.manual, true, 'TikTok tidak punya API hapus');
+  assert.equal(removed.length, 1, 'hanya YouTube yang dihapus lewat API');
+  assert.equal(job.publish.status, 'withdrawn');
+  assert.equal(job.activity, 'Ditarik dari penayangan, ada di rak');
+  assert.ok(job.publish.withdrawnAt > 0);
+  assert.ok(pub.shelf(job.divisionId).some((i) => i.id === job.id && i.status === 'withdrawn'), 'tetap tampil di rak');
+  // Tidak pernah naik lagi dengan sendirinya: penjadwal dan QC ulang tidak menyentuhnya.
+  for (let i = 0; i < 5; i++) pub.tick();
+  pub.onQcReady(job);
+  await new Promise((r2) => setTimeout(r2, 100));
+  assert.equal(job.publish.status, 'withdrawn');
+  assert.equal(calls(), before, 'tidak ada unggahan baru');
+});
+
+test('tarik dari penayangan ditolak untuk kanal yang tidak tayang atau video yang belum tayang', async () => {
+  const { pub, job, mkJob, div } = await liveOnTwo();
+  await assert.rejects(pub.withdraw(job.id, ['instagram']), /bukan kanal tempat video ini tayang/);
+  await assert.rejects(pub.withdraw(job.id, []), /Pilih kanal/);
+  const other = mkJob(div, 'Belum tayang');
+  other.publish = { status: 'held', targets: { youtube: { status: 'pending' } }, stats: {}, meta: {} };
+  await assert.rejects(pub.withdraw(other.id, 'all'), /tidak sedang tayang/);
+});
+
+test('tarik gagal di platform: kanal tidak ditandai ditarik dan pesan kesalahan dicatat', async () => {
+  const { pub, job, yt } = await liveOnTwo();
+  yt.remove = async () => {
+    throw Object.assign(new Error('Izin akun YouTube belum mencakup penghapusan video.'), { status: 403, auth: true });
+  };
+  const r = await pub.withdraw(job.id, ['youtube']);
+  assert.equal(r.results.youtube.ok, false);
+  assert.match(r.results.youtube.error, /Izin akun YouTube/);
+  assert.equal(job.publish.targets.youtube.status, 'done', 'masih tayang');
+  assert.equal(job.publish.status, 'published');
+});
+
+test('video yang sudah tidak ada di platform (404) tetap dianggap ditarik', async () => {
+  const { pub, job, yt } = await liveOnTwo();
+  yt.remove = async () => {
+    throw Object.assign(new Error('tidak ditemukan'), { status: 404 });
+  };
+  const r = await pub.withdraw(job.id, ['youtube']);
+  assert.equal(r.results.youtube.ok, true);
+  assert.equal(job.publish.targets.youtube.status, 'withdrawn');
+});
+
+test('unggah ulang hanya manual, membuat postingan baru, dan statistik lama dibuang', async () => {
+  const { pub, job, until, calls } = await liveOnTwo();
+  const oldId = job.publish.targets.youtube.postId;
+  await pub.withdraw(job.id, 'all');
+  await assert.rejects(Promise.resolve().then(() => pub.republish(job.id, ['instagram'])), /tidak dalam keadaan ditarik/);
+  const before = calls();
+  pub.republish(job.id, ['youtube']);
+  assert.equal(job.publish.status, 'scheduled');
+  assert.equal(job.publish.stats.youtube, undefined);
+  await until(() => job.publish.targets.youtube.status === 'done');
+  assert.equal(calls(), before + 1, 'hanya kanal yang dipilih diunggah');
+  assert.notEqual(job.publish.targets.youtube.postId, oldId);
+  assert.equal(job.publish.targets.tiktok.status, 'withdrawn', 'kanal lain tetap ditarik');
+  assert.equal(job.publish.status, 'published', 'kanal yang ditarik tidak dihitung; YouTube tayang lagi');
+});

@@ -120,3 +120,49 @@ test('reset YouTube: memutus semua divisi lalu menghapus client; ditolak jika cl
   await assert.rejects(envSetup.resetYoutube(async () => ((touched = true), 0)), /\.env/);
   assert.equal(touched, false, 'akun tidak diputus jika reset ditolak');
 });
+
+const TT_KEY = 'awabcdef12345xyz';
+const TT_SECRET = 'rahasia-tiktok_contoh-987';
+
+test('client TikTok disimpan terenkripsi, tidak bocor lewat info(), dan termuat setelah restart', async () => {
+  const dir = tmp();
+  const mk = () => ({ dataDir: dir, secretKey: '', mockSocial: false, publicUrl: '', googleClientId: '', googleClientSecret: '', tiktokClientKey: '', tiktokClientSecret: '' });
+  const cfg = mk();
+  const secrets = Secrets.fromConfig(cfg);
+  const setup = new AppSetup({ cfg, secrets, store: fakeStore() });
+  assert.equal(setup.info().tiktok.configured, false);
+
+  assert.throws(() => setup.saveTiktok({ clientKey: 'pendek', clientSecret: TT_SECRET }), /Client key/);
+  assert.throws(() => setup.saveTiktok({ clientKey: TT_KEY, clientSecret: 'x y' }), /Client secret/);
+  const info = setup.saveTiktok({ clientKey: ` ${TT_KEY} `, clientSecret: TT_SECRET });
+  assert.equal(info.tiktok.configured, true);
+  assert.equal(info.tiktok.source, 'app');
+  assert.equal(cfg.tiktokClientKey, TT_KEY);
+  assert.ok(!JSON.stringify(info).includes(TT_KEY) && !JSON.stringify(info).includes(TT_SECRET), 'info() tidak boleh memuat key/secret');
+  const raw = fs.readFileSync(path.join(dir, 'secrets', '_app-tiktok.json'), 'utf8');
+  assert.ok(!raw.includes(TT_SECRET) && !raw.includes(TT_KEY), 'file harus terenkripsi');
+
+  const cfg2 = mk();
+  new AppSetup({ cfg: cfg2, secrets: Secrets.fromConfig(cfg2), store: fakeStore() });
+  assert.equal(cfg2.tiktokClientSecret, TT_SECRET);
+
+  let called = null;
+  const r = await setup.resetTiktok(async (p) => ((called = p), 2));
+  assert.equal(called, 'tiktok');
+  assert.equal(r.disconnected, 2);
+  assert.equal(r.tiktok.configured, false);
+  assert.equal(secrets.loadApp('tiktok'), null);
+  assert.equal(cfg.tiktokClientKey, '');
+});
+
+test('client TikTok dari .env menang dan tidak bisa diubah, dihapus, atau direset dari aplikasi', async () => {
+  const cfg = { dataDir: tmp(), secretKey: '', mockSocial: false, publicUrl: '', tiktokClientKey: TT_KEY, tiktokClientSecret: TT_SECRET };
+  const setup = new AppSetup({ cfg, secrets: Secrets.fromConfig(cfg), store: fakeStore() });
+  assert.equal(setup.info().tiktok.source, 'env');
+  assert.throws(() => setup.saveTiktok({ clientKey: 'b'.repeat(12), clientSecret: TT_SECRET }), /\.env/);
+  assert.throws(() => setup.clearTiktok(), /\.env/);
+  let touched = false;
+  await assert.rejects(setup.resetTiktok(async () => ((touched = true), 0)), /\.env/);
+  assert.equal(touched, false);
+  assert.equal(cfg.tiktokClientKey, TT_KEY);
+});
