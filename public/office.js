@@ -35,6 +35,11 @@
   };
   const LED_ON = '#ff2d20';
   const LED_OFF = '#3b0d0d';
+  // Papan views per lantai: warna angka tiap sosmed (terang, terbaca di layar gelap), putih hangat untuk total,
+  // dan lama tiap giliran carousel. Warna sosmed dari server (`led`) menang bila ada.
+  const PLATFORM_LED = { youtube: '#ff4b4b', tiktok: '#25f4ee', instagram: '#ff7ac6', facebook: '#5aa2ff' };
+  const LED_TOTAL = '#fff7e0';
+  const CAROUSEL_SECONDS = 5;
   // Gambar teks titik di (x, y) pojok kiri atas; titik mati tetap terlihat redup seperti panel LED asli.
   // Mengembalikan lebar yang terpakai.
   function drawPixelText(g, text, x, y, cell, on = LED_ON, off = LED_OFF) {
@@ -76,9 +81,17 @@
     look: { shirt: '#8b5cf6', hair: '#1f2937', skin: '#d8a47f', headset: true } };
   const SOCIAL_IDX = STATIONS.length;
   const DESK_STATUSES = ['queued', 'held', 'scheduled', 'uploading', 'failed'];
-  const onDesk = (j) => j.status === 'done' && j.publish && DESK_STATUSES.includes(j.publish.status);
-  const isPublished = (j) => j.publish && ['published', 'partial'].includes(j.publish.status);
+  // Sudah tayang di minimal satu kanal. Video yang tayang tetapi menunggu kanal baru tetap di rak, tidak pindah ke meja.
+  const isLiveSomewhere = (j) => !!(j.publish && Object.values(j.publish.targets || {}).some((t) => t.status === 'done'));
+  const onDesk = (j) => j.status === 'done' && j.publish && DESK_STATUSES.includes(j.publish.status) && !(isLiveSomewhere(j) && ['queued', 'held'].includes(j.publish.status));
+  const isPublished = (j) => j.publish && (['published', 'partial'].includes(j.publish.status) || isLiveSomewhere(j));
   const viewsOf = (j) => (j.publish ? Object.values(j.publish.stats || {}).reduce((a, s) => a + (s.views || 0), 0) : 0);
+  // Views per sosmed dari sekumpulan video; sosmed tanpa statistik sama sekali tidak muncul (bukan 0).
+  const platformViews = (jobs) => {
+    const out = {};
+    for (const j of jobs) for (const [p, s] of Object.entries((j.publish && j.publish.stats) || {})) out[p] = (out[p] || 0) + (s.views || 0);
+    return out;
+  };
   const fmtViews = (n) => new Intl.NumberFormat('id-ID', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
   const stationAt = (si) => (si === SOCIAL_IDX ? SOCIAL : STATIONS[si]);
   const INBOX = { hand: { x: 8.1, y: 6.3 }, drop: { x: 8.95, y: 6.95, z: 18 } };
@@ -858,18 +871,56 @@
       });
     }
 
+    // Data papan views satu lantai: total, views per sosmed yang terhubung di lantai ini, dan views tiap divisi.
+    // Nilai per sosmed bernilai undefined bila belum ada statistik sama sekali (bedanya dengan 0 views).
+    _floorLed(rooms) {
+      const plats = (this.social && this.social.platforms) || [];
+      const meta = (id) => {
+        const p = plats.find((x) => x.id === id) || {};
+        return { id, name: p.name || id, led: p.led || PLATFORM_LED[id] || '#e2e8f0' };
+      };
+      const order = plats.length ? plats.map((p) => p.id) : Object.keys(PLATFORM_LED);
+      const connected = order.filter((id) => rooms.some((r) => ((r.div.social || {}).accounts || {})[id] && r.div.social.accounts[id].connected));
+      const rows = rooms.map((r) => {
+        const js = this.jobs.filter((j) => j.divisionId === r.div.id);
+        return { name: r.div.name || '', color: r.color, total: js.reduce((a, j) => a + viewsOf(j), 0), per: platformViews(js) };
+      });
+      const perTotal = {};
+      for (const id of connected) perTotal[id] = rows.some((d) => d.per[id] !== undefined) ? rows.reduce((a, d) => a + (d.per[id] || 0), 0) : undefined;
+      return { rows, total: rows.reduce((a, d) => a + d.total, 0), connected: connected.map(meta), perTotal };
+    }
+
     // Monitor analitik di dinding kanan, gaya LED yang sama dengan papan nama perusahaan: kiri total views
     // lantai (dan nama lantai bila diisi), kanan daftar divisi di lantai itu dengan views masing-masing.
+    // Bila divisi di lantai ini menghubungkan lebih dari satu sosmed, kiri dan kanan bergantian tiap
+    // CAROUSEL_SECONDS detik: total semua sosmed, lalu tiap sosmed dengan warna angkanya sendiri.
     _drawAnalyticsDisplay() {
       const { x0, y0 } = this.building;
       const rooms = this.rooms.filter((r) => r.floor === this.floor).sort((a, b) => a.slot - b.slot);
-      const stats = rooms.map((r) => ({ name: r.div.name || '', color: r.color, v: this.jobs.filter((j) => j.divisionId === r.div.id).reduce((a, j) => a + viewsOf(j), 0) }));
-      const total = stats.reduce((a, d) => a + d.v, 0);
+      const led = this._floorLed(rooms);
+      const { rows, total, connected, perTotal } = led;
+      const multi = connected.length > 1;
+      const carousel = multi && !REDUCED_MOTION;
       const f = this.floorNames[this.floor];
       const name = f && f.name ? f.name : '';
       const co = (this.settings && this.settings.company) || {};
       const col = /^#[0-9a-f]{6}$/i.test(co.color || '') ? co.color : '#22d3ee';
       const t = this.t;
+      // Hitungan carousel dimulai dari "Total" setiap kali pindah lantai.
+      if (this._ledFloor !== this.floor) {
+        this._ledFloor = this.floor;
+        this._ledT0 = t;
+      }
+      const slides = carousel ? [{ id: 'total' }, ...connected] : [{ id: 'total' }];
+      const since = Math.max(0, t - this._ledT0);
+      const slide = slides[carousel ? Math.floor(since / CAROUSEL_SECONDS) % slides.length : 0];
+      const phase = since % CAROUSEL_SECONDS;
+      const fade = carousel ? Math.max(0, Math.min(1, phase / 0.3, (CAROUSEL_SECONDS - phase) / 0.3)) : 1;
+      const isTotal = slide.id === 'total';
+      // Total memakai warna netral bila ada beberapa sosmed, karena warna perusahaan bisa mirip warna sosmed.
+      const ink = isTotal ? (multi ? LED_TOTAL : col) : slide.led;
+      const value = isTotal ? total : perTotal[slide.id];
+      const hasValue = value !== undefined;
       const wt = 17;
       this._plane(x0 + 9, y0, FLOOR_WALL - 20, wt, 216, (g, W, H) => {
         const TOP = 14, BOT = 22;
@@ -888,11 +939,13 @@
         g.fillText(this.floor === ROOF ? 'ATAP' : `LANTAI ${this.floor}`, 10, 10);
         g.textAlign = 'right';
         g.fillText(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }), W - 8, 10);
-        // Kiri: total views
+        // Kiri: angka besar giliran ini
         const split = Math.round(W * 0.38);
         const mid = TOP + (H - TOP - BOT) / 2;
         g.fillStyle = shade(col, -0.45);
         g.fillRect(split, TOP + 14, 2, H - TOP - BOT - 28);
+        g.save();
+        g.globalAlpha = fade;
         g.textAlign = 'center';
         const cx = split / 2;
         if (name) {
@@ -903,43 +956,73 @@
           g.fillText(nm === name ? nm : `${nm}...`, cx, mid - 40);
         }
         let fs = 60;
-        const num = total ? fmtViews(total) : '0';
-        g.font = `800 ${fs}px system-ui, sans-serif`;
-        while (fs > 20 && g.measureText(num).width > split - 24) {
-          fs -= 2;
+        if (hasValue) {
+          const num = value ? fmtViews(value) : '0';
           g.font = `800 ${fs}px system-ui, sans-serif`;
+          while (fs > 20 && g.measureText(num).width > split - 24) {
+            fs -= 2;
+            g.font = `800 ${fs}px system-ui, sans-serif`;
+          }
+          g.shadowColor = ink;
+          g.shadowBlur = value ? 12 + Math.sin(t * 2) * 5 : 0;
+          const tg = g.createLinearGradient(0, mid - fs, 0, mid + 6);
+          tg.addColorStop(0, value ? shade(ink, 0.45) : '#64748b');
+          tg.addColorStop(1, value ? ink : '#475569');
+          g.fillStyle = tg;
+          g.fillText(num, cx, mid + fs * 0.3);
+          g.shadowBlur = 0;
+        } else {
+          g.font = '700 15px system-ui, sans-serif';
+          g.fillStyle = '#64748b';
+          g.fillText('belum ada statistik', cx, mid + 5);
         }
-        g.shadowColor = col;
-        g.shadowBlur = total ? 12 + Math.sin(t * 2) * 5 : 0;
-        const tg = g.createLinearGradient(0, mid - fs, 0, mid + 6);
-        tg.addColorStop(0, total ? shade(col, 0.65) : '#64748b');
-        tg.addColorStop(1, total ? col : '#475569');
-        g.fillStyle = tg;
-        g.fillText(num, cx, mid + fs * 0.3);
-        g.shadowBlur = 0;
-        g.font = '600 12px system-ui, sans-serif';
-        g.fillStyle = '#94a3b8';
-        g.fillText('total views lantai ini', cx, mid + fs * 0.3 + 22);
+        // Label di bawah angka: selalu menyebut sosmednya, jadi warna bukan satu-satunya pembeda.
+        const ly = mid + 60 * 0.3 + 22;
+        g.font = '700 12px system-ui, sans-serif';
+        g.fillStyle = isTotal ? '#94a3b8' : ink;
+        g.fillText(isTotal ? (multi ? 'total views semua sosmed' : 'total views lantai ini') : `views ${slide.name}`, cx, ly);
+        g.restore();
+        if (carousel) {
+          // Penanda giliran: satu garis per giliran, yang aktif menyala dengan warna gilirannya.
+          const bw = 16, gap = 5;
+          const sx = cx - (slides.length * bw + (slides.length - 1) * gap) / 2;
+          slides.forEach((s, i) => {
+            g.fillStyle = s === slide ? (s.id === 'total' ? LED_TOTAL : s.led) : '#334155';
+            g.fillRect(sx + i * (bw + gap), ly + 12, bw, 3);
+          });
+        } else if (multi) {
+          // Gerak dikurangi: tidak berganti, rincian per sosmed tampil diam di bawah total.
+          g.font = '600 11px system-ui, sans-serif';
+          g.textAlign = 'center';
+          connected.forEach((p, i) => {
+            const v = perTotal[p.id];
+            g.fillStyle = p.led;
+            g.fillText(`${p.name} ${v === undefined ? '-' : fmtViews(v)}`, cx, ly + 16 + i * 13);
+          });
+        }
         // Kanan: daftar divisi
         const lx = split + 20, rx = W - 22;
+        g.save();
+        g.globalAlpha = fade;
         g.textAlign = 'left';
-        if (!stats.length) {
+        if (!rows.length) {
           g.font = '600 14px system-ui, sans-serif';
           g.fillStyle = '#64748b';
           g.fillText('Belum ada divisi di lantai ini.', lx, mid + 5);
         } else {
           const areaH = H - TOP - BOT - 16;
-          const rowH = Math.min(30, areaH / stats.length);
+          const rowH = Math.min(30, areaH / rows.length);
           const rf = Math.max(9, Math.min(15, Math.round(rowH * 0.6)));
-          const y00 = TOP + 8 + (areaH - rowH * stats.length) / 2;
-          stats.forEach((d, i) => {
+          const y00 = TOP + 8 + (areaH - rowH * rows.length) / 2;
+          rows.forEach((d, i) => {
             const y = y00 + i * rowH + rowH / 2;
+            const v = isTotal ? d.total : d.per[slide.id];
             g.fillStyle = d.color;
             g.fillRect(lx, y - 4, 8, 8);
             g.font = `700 ${rf}px system-ui, sans-serif`;
             g.textAlign = 'right';
-            g.fillStyle = d.v ? shade(col, 0.6) : '#64748b';
-            const val = d.v ? fmtViews(d.v) : '0';
+            g.fillStyle = v ? (isTotal && !multi ? shade(col, 0.6) : ink) : '#64748b';
+            const val = v === undefined ? '-' : v ? fmtViews(v) : '0';
             g.fillText(val, rx, y + rf * 0.35);
             const room = rx - lx - 20 - g.measureText(val).width - 10;
             g.textAlign = 'left';
@@ -948,26 +1031,42 @@
             let nm = d.name;
             while (nm.length > 3 && g.measureText(nm).width > room) nm = nm.slice(0, -1);
             g.fillText(nm === d.name ? nm : `${nm}...`, lx + 16, y + rf * 0.35);
-            if (i < stats.length - 1) {
+            if (i < rows.length - 1) {
               g.fillStyle = shade(col, -0.7);
               g.fillRect(lx, y + rowH / 2 - 0.5, rx - lx, 1);
             }
           });
         }
-        // Teks berjalan di bawah
-        const ticker = `${name ? name + '     •     ' : ''}${stats.length} divisi     •     ${total ? fmtViews(total) : '0'} total views     •     `;
+        g.restore();
+        // Teks berjalan di bawah: semua angka sekaligus, tiap sosmed dengan warnanya sendiri.
+        const sep = '     •     ';
+        const base = shade(col, 0.5);
+        const pieces = [];
+        if (name) pieces.push([name + sep, base]);
+        pieces.push([`${rows.length} divisi${sep}`, base]);
+        if (multi) {
+          pieces.push([`${total ? fmtViews(total) : '0'} total${sep}`, LED_TOTAL]);
+          for (const p of connected) pieces.push([`${p.name} ${perTotal[p.id] === undefined ? '-' : fmtViews(perTotal[p.id])}${sep}`, p.led]);
+        } else pieces.push([`${total ? fmtViews(total) : '0'} total views${sep}`, base]);
         g.font = '600 12px system-ui, sans-serif';
-        const tw = g.measureText(ticker).width;
+        const widths = pieces.map(([s]) => g.measureText(s).width);
+        const tw = widths.reduce((a, b) => a + b, 0);
         g.save();
         g.beginPath();
         g.rect(0, H - BOT, W, BOT);
         g.clip();
         g.fillStyle = 'rgba(0,0,0,.45)';
         g.fillRect(0, H - BOT, W, BOT);
-        g.fillStyle = shade(col, 0.5);
         g.textAlign = 'left';
         const off = REDUCED_MOTION ? 0 : (t * 40) % tw;
-        for (let x = -off; x < W; x += tw) g.fillText(ticker, x, H - 7);
+        for (let x = -off; x < W; x += tw) {
+          let px = x;
+          pieces.forEach(([s, c], i) => {
+            g.fillStyle = c;
+            g.fillText(s, px, H - 7);
+            px += widths[i];
+          });
+        }
         g.restore();
         // Titik LED dan bingkai
         g.fillStyle = this._ledPattern();

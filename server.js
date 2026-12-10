@@ -464,6 +464,14 @@ async function handle(req, res) {
         return send(res, 302, '', { Location: `/?${params}#sosmed` });
       }
     }
+    // Terbitkan video yang sudah ada ke kanal yang baru ditambahkan divisi
+    const ex = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/extend$/);
+    if (ex && req.method === 'POST') {
+      const b = await readJson(req);
+      if (!PLATFORM_IDS.includes(b.platform)) return send(res, 400, { error: 'Platform tidak dikenal' });
+      const r = publisher.extend(ex[1], { platform: b.platform, jobIds: Array.isArray(b.jobIds) ? b.jobIds.map(String) : [], mode: b.mode === 'now' ? 'now' : 'queue', queueId: String(b.queueId || '') });
+      return send(res, 200, { results: r.results, jobs: r.jobs.map((j) => publicJob(j)) });
+    }
     const qd = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/queues(?:\/([a-f0-9]+))?$/);
     if (qd && !qd[2] && req.method === 'POST') {
       const b = await readJson(req);

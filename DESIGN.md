@@ -42,6 +42,16 @@ Tambah token baru di `:root`, jangan menulis warna lepas di komponen.
   Tanpa glow dan tanpa animasi berulang.
 - **Gerak**: hanya untuk menjelaskan perubahan (hitungan, progres). Tidak ada animasi
   yang berjalan terus. Hormati `prefers-reduced-motion`.
+- **Papan views di kanvas** (`_drawAnalyticsDisplay` di `public/office.js`): satu-satunya
+  tempat angka per sosmed diberi warna. Warna angka datang dari field `led` tiap platform
+  di `lib/social/index.js` (YouTube `#ff4b4b`, Instagram `#ff7ac6`, Facebook `#5aa2ff`,
+  TikTok `#25f4ee`), dipilih agar terbaca di layar gelap; total memakai `#fff7e0`, bukan
+  warna perusahaan, karena warna bawaannya hampir sama dengan cyan TikTok. Warna tidak
+  pernah menjadi satu-satunya pembeda: nama sosmed selalu tertulis di bawah angka. Bila
+  satu lantai punya lebih dari satu sosmed terhubung, papan berganti tiap 5 detik (pudar
+  0,3 detik, hitungan mulai dari Total tiap pindah lantai) dengan penanda giliran. Satu
+  sosmed atau belum ada: papan tetap statis. Dengan `prefers-reduced-motion` papan tidak
+  berganti; rincian per sosmed tampil diam. Warna ini tidak dipakai di panel HTML.
 - **Daftar fakta** memakai `kv()`, bagian bergaris memakai `section()`, isi sekunder
   dilipat dengan `details.fold` (beri `data-k`), teks panjang dipotong `longText()`.
 - **Kartu tidak diseragamkan paksa**: bentuk mengikuti isi. Kartu antrean berisi video
