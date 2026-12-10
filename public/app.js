@@ -124,8 +124,7 @@
     try { localStorage.setItem(k, v); } catch { /* penyimpanan dimatikan: pilihan tidak diingat */ }
   }
   const HINT_CLASSIC = 'Klik karakter, rak, atau ruangan untuk membuka detail · seret atau geser dua jari untuk menggeser · cubit atau Ctrl + scroll untuk zoom';
-  const HINT_FLOOR = 'Klik ruangan atau grid kosong · cubit atau Ctrl + scroll untuk zoom, lalu seret untuk menggeser · pindah lantai lewat lift di kanan';
-  const CHEVRON = (up) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${up ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg>`;
+  const HINT_FLOOR = 'Klik ruangan atau grid kosong · cubit atau Ctrl + scroll untuk zoom, lalu seret untuk menggeser · pindah lantai lewat tombol naik dan turun di kanan';
   const floorName = (f) => (S.floors && S.floors[f] && S.floors[f].name) || '';
   const floorLabel = (f) => (f === 'atap' ? 'Atap' : `Lantai ${f}`) + (f !== 'atap' && floorName(f) ? `: ${floorName(f)}` : '');
 
@@ -156,52 +155,77 @@
     return out;
   }
 
+  // Kontrol lantai: tombol naik, layar LED merah berisi lantai aktif, tombol turun.
+  // Titik merah pada tombol menandai ada lantai bermasalah ke arah itu.
+  const CHEVRON = (up) => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${up ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg>`;
+  const floorRank = (f) => (f === 'atap' ? Infinity : f);
+
+  function drawLiftLed(text) {
+    const cv = $('liftLed');
+    if (!cv || !window.PixelLed) return;
+    const g = cv.getContext('2d');
+    const cell = text.length > 2 ? 2 : 3; // "ATAP" lebih lebar dari angka
+    const dpr = window.devicePixelRatio || 1;
+    const w = 54, h = 31;
+    if (cv.width !== w * dpr) {
+      cv.width = w * dpr;
+      cv.height = h * dpr;
+      cv.style.width = `${w}px`;
+      cv.style.height = `${h}px`;
+    }
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#0b0f14';
+    g.fillRect(0, 0, w, h);
+    const tw = window.PixelLed.width(text, cell);
+    window.PixelLed.draw(g, text, Math.round((w - tw) / 2), Math.round((h - 7 * cell) / 2), cell);
+  }
+
   function renderLift() {
     const lift = $('lift');
     const on = office.view === 'floor';
     lift.classList.toggle('hidden', !on);
     if (!on) return;
     const n = office.floorCount || 1;
-    const goto = (f) => () => office.setFloor(f);
-    if (lift.dataset.n !== String(n)) {
-      // Dibangun ulang hanya saat jumlah lantai berubah, supaya fokus keyboard tidak hilang.
-      lift.dataset.n = String(n);
-      lift.replaceChildren();
+    if (!$('liftLed')) {
+      // Dibangun sekali, supaya fokus keyboard tidak hilang saat layar diperbarui.
       const step = (up) => {
-        const b = el('button', { type: 'button', class: 'step', 'data-step': up ? 'up' : 'down', title: up ? 'Naik satu lantai' : 'Turun satu lantai', 'aria-label': up ? 'Naik satu lantai' : 'Turun satu lantai' });
+        const b = el('button', { type: 'button', class: 'step', 'data-step': up ? 'up' : 'down' });
         b.innerHTML = CHEVRON(up); // SVG statis, tanpa data pengguna
+        b.append(el('i', { class: 'flr-dot hidden', 'aria-hidden': 'true' }));
         return b;
       };
-      lift.append(step(true));
-      const floors = ['atap'];
-      for (let f = n; f >= 1; f--) floors.push(f);
-      for (const f of floors) {
-        const b = el('button', { type: 'button', 'data-floor': String(f), text: f === 'atap' ? 'Atap' : String(f) });
-        b.append(el('i', { class: 'flr-dot hidden', 'aria-hidden': 'true' }));
-        lift.append(b);
-      }
-      lift.append(step(false));
-      lift.querySelector('[data-step="up"]').after(el('div', { class: 'sep', 'aria-hidden': 'true' }));
-      lift.querySelector('[data-step="down"]').before(el('div', { class: 'sep', 'aria-hidden': 'true' }));
+      lift.append(
+        step(true),
+        el('canvas', { id: 'liftLed', class: 'lift-led', role: 'img' }),
+        el('span', { id: 'liftNow', class: 'sr-only', 'aria-live': 'polite' }),
+        step(false),
+      );
     }
+    const f = office.floor;
+    const upTo = f === 'atap' ? null : f === n ? 'atap' : f + 1;
+    const downTo = f === 'atap' ? n : f > 1 ? f - 1 : null;
     const bad = troubledFloors();
-    for (const b of lift.querySelectorAll('[data-floor]')) {
-      const raw = b.dataset.floor;
-      const f = raw === 'atap' ? 'atap' : Number(raw);
-      const label = floorLabel(f) + (bad.has(f) ? ', perlu perhatian' : '');
+    const setStep = (b, to, up) => {
+      const word = up ? 'Naik' : 'Turun';
+      const warn = [...bad].some((x) => (up ? floorRank(x) > floorRank(f) : floorRank(x) < floorRank(f)));
+      const label = to == null ? `${word}: tidak ada lantai lagi` : `${word} ke ${floorLabel(to)}${warn ? ', ada lantai yang perlu perhatian' : ''}`;
       b.title = label;
       b.setAttribute('aria-label', label);
-      b.onclick = goto(f);
-      if (f === office.floor) b.setAttribute('aria-current', 'true');
-      else b.removeAttribute('aria-current');
-      b.querySelector('.flr-dot').classList.toggle('hidden', !bad.has(f));
-    }
-    const up = lift.querySelector('[data-step="up"]');
-    const down = lift.querySelector('[data-step="down"]');
-    up.disabled = office.floor === 'atap';
-    down.disabled = office.floor === 1;
-    up.onclick = goto(office.floor === n ? 'atap' : office.floor + 1);
-    down.onclick = goto(office.floor === 'atap' ? n : office.floor - 1);
+      b.disabled = to == null;
+      b.onclick = to == null ? null : () => office.setFloor(to);
+      b.querySelector('.flr-dot').classList.toggle('hidden', !warn);
+    };
+    const upBtn = lift.querySelector('[data-step="up"]');
+    const downBtn = lift.querySelector('[data-step="down"]');
+    const had = document.activeElement;
+    setStep(upBtn, upTo, true);
+    setStep(downBtn, downTo, false);
+    // Tombol yang sedang difokus jadi nonaktif di ujung gedung: pindahkan fokus ke tombol arah sebaliknya.
+    if (had && had.disabled && (had === upBtn || had === downBtn)) (had === upBtn ? downBtn : upBtn).focus();
+    const now = floorLabel(f) + (bad.has(f) ? ', perlu perhatian' : '');
+    $('liftLed').setAttribute('aria-label', `Lantai aktif: ${now}`);
+    if ($('liftNow').textContent !== now) $('liftNow').textContent = now;
+    drawLiftLed(f === 'atap' ? 'ATAP' : String(f));
   }
 
   // ---------- login ----------

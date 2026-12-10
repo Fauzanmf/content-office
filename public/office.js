@@ -15,6 +15,46 @@
   const floorRank = (f) => (f === ROOF ? Infinity : f);
   const FLOOR_WALL = (WALL_H + 56) * 2; // tinggi dinding gedung pada mode per lantai (kaca di lantai dasar, beton di atasnya)
 
+  // Font titik 5x7 untuk indikator lantai lift (angka, ATAP, panah naik/turun). Dipakai kanvas dan panel lift.
+  const PIXEL_GLYPHS = {
+    '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+    '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+    '2': ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
+    '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+    '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+    '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+    '6': ['00110', '01000', '10000', '11110', '10001', '10001', '01110'],
+    '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+    '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+    '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
+    A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+    T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+    P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+    '^': ['00100', '01110', '10101', '00100', '00100', '00100', '00100'],
+    v: ['00100', '00100', '00100', '00100', '10101', '01110', '00100'],
+  };
+  const LED_ON = '#ff2d20';
+  const LED_OFF = '#3b0d0d';
+  // Gambar teks titik di (x, y) pojok kiri atas; titik mati tetap terlihat redup seperti panel LED asli.
+  // Mengembalikan lebar yang terpakai.
+  function drawPixelText(g, text, x, y, cell, on = LED_ON, off = LED_OFF) {
+    const dot = cell * 0.78;
+    let cx = x;
+    for (const ch of String(text)) {
+      const rows = PIXEL_GLYPHS[ch];
+      if (!rows) continue;
+      for (let r = 0; r < 7; r++) {
+        for (let k = 0; k < 5; k++) {
+          g.fillStyle = rows[r][k] === '1' ? on : off;
+          g.fillRect(cx + k * cell, y + r * cell, dot, dot);
+        }
+      }
+      cx += 6 * cell;
+    }
+    return cx - x - cell;
+  }
+  const pixelTextWidth = (text, cell) => Math.max(0, [...String(text)].filter((ch) => PIXEL_GLYPHS[ch]).length * 6 - 1) * cell;
+
   const P = (x, y, z = 0) => ({ x: (x - y) * HW, y: (x + y) * HH - z });
 
   // Posisi relatif dalam ruang divisi.
@@ -207,7 +247,8 @@
       if (this.view === 'floor') {
         // Per lantai: tiap lantai pelat 3x3 (slot = baris*3 + kolom, baris 0 di belakang).
         // CEO dan Server tinggal di Atap, di luar sembilan slot divisi.
-        this.ceo = { ...at([0, 2]), ceo: true, color: '#ca8a04', floor: ROOF };
+        // Atap: baris belakang, menempel dinding kanan (dinding lift). CEO memanjang 2x1, Server 1x1 tepat di kanannya.
+        this.ceo = { ...at([0, 0]), ceo: true, color: '#ca8a04', floor: ROOF, w: 2 * RW + GAP };
         this.server = { ...at([2, 0]), server: true, color: '#06b6d4', floor: ROOF };
         this.rooms = this.divisions.map((d, i) => {
           const ok = Number.isInteger(d.floor) && d.floor >= 1 && Number.isInteger(d.slot) && d.slot >= 0 && d.slot < 9;
@@ -473,7 +514,7 @@
     _bounds(rooms) {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const r of rooms) {
-        for (const [x, y, z] of [[r.ox - 0.3, r.oy - 0.3, WALL_H + 50], [r.ox + RW, r.oy - 0.3, WALL_H + 50], [r.ox - 0.3, r.oy + RD, WALL_H + 50], [r.ox + RW, r.oy + RD, 0]]) {
+        for (const [x, y, z] of [[r.ox - 0.3, r.oy - 0.3, WALL_H + 50], [r.ox + (r.w || RW), r.oy - 0.3, WALL_H + 50], [r.ox - 0.3, r.oy + RD, WALL_H + 50], [r.ox + (r.w || RW), r.oy + RD, 0]]) {
           const p = P(x, y, z);
           minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
           minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
@@ -973,19 +1014,11 @@
         g.fillRect(0, 0, W, H);
         g.strokeStyle = '#475569';
         g.strokeRect(0.5, 0.5, W - 1, H - 1);
-        g.fillStyle = '#fbbf24';
-        if (travelling) {
-          const up = this._lift.dir < 0;
-          g.beginPath();
-          if (up) { g.moveTo(W / 2, 5); g.lineTo(W / 2 - 8, H - 6); g.lineTo(W / 2 + 8, H - 6); }
-          else { g.moveTo(W / 2, H - 5); g.lineTo(W / 2 - 8, 6); g.lineTo(W / 2 + 8, 6); }
-          g.closePath();
-          g.fill();
-        } else {
-          g.font = '700 17px ui-monospace, Menlo, monospace';
-          g.textAlign = 'center';
-          g.fillText(this.floor === ROOF ? 'ATAP' : String(this.floor), W / 2, H - 7);
-        }
+        // Panel LED: titik merah menyala di atas titik redup. Saat lift berjalan tampil panah arah.
+        const cell = 3;
+        const txt = travelling ? (this._lift.dir < 0 ? '^' : 'v') : this.floor === ROOF ? 'ATAP' : String(this.floor);
+        const tw = pixelTextWidth(txt, cell);
+        drawPixelText(g, txt, Math.round((W - tw) / 2), Math.round((H - 7 * cell) / 2), cell);
       });
     }
 
@@ -1111,6 +1144,7 @@
     _drawCeoRoom(room, overlays) {
       const c = this.ctx;
       const { ox, oy } = room;
+      const CW = room.w || RW; // lebar ruang: 2x1 di Atap, 1x1 di mode klasik
       const t = this.t;
       const W = (x, y, z) => P(ox + x, oy + y, z);
       const rules = (this.rules || []).filter((r) => r.active !== false);
@@ -1118,13 +1152,13 @@
       const donts = rules.filter((r) => r.type === 'dont').length;
 
       // Lantai parket + karpet
-      for (let x = 0; x < RW; x++) for (let y = 0; y < RD; y++) this.poly([W(x, y), W(x + 1, y), W(x + 1, y + 1), W(x, y + 1)], (x + y) % 2 ? '#c08a52' : '#b57d45');
+      for (let x = 0; x < CW; x++) for (let y = 0; y < RD; y++) this.poly([W(x, y), W(x + 1, y), W(x + 1, y + 1), W(x, y + 1)], (x + y) % 2 ? '#c08a52' : '#b57d45');
       this.poly([W(2.2, 2.2), W(7.8, 2.2), W(7.8, 6.6), W(2.2, 6.6)], '#7f1d1d');
       this.poly([W(2.5, 2.5), W(7.5, 2.5), W(7.5, 6.3), W(2.5, 6.3)], null, '#facc15');
       // Dinding
-      this.box(ox - 0.25, oy - 0.25, 0, RW + 0.25, 0.25, WALL_H, '#f5efe3', { faceY: '#efe6d3', top: '#a16207' });
+      this.box(ox - 0.25, oy - 0.25, 0, CW + 0.25, 0.25, WALL_H, '#f5efe3', { faceY: '#efe6d3', top: '#a16207' });
       this.box(ox - 0.25, oy, 0, 0.25, RD, WALL_H, '#f5efe3', { faceX: '#e3d6bb', top: '#a16207' });
-      this.poly([W(0, 0, 0), W(RW, 0, 0), W(RW, 0, 8), W(0, 0, 8)], '#ca8a04');
+      this.poly([W(0, 0, 0), W(CW, 0, 0), W(CW, 0, 8), W(0, 0, 8)], '#ca8a04');
       this.poly([W(0, 0, 0), W(0, RD, 0), W(0, RD, 8), W(0, 0, 8)], '#a16207');
 
       // Papan aturan: hijau (Lakukan) & merah (Jangan)
@@ -1312,11 +1346,37 @@
         }
         if (this.cam.zoom > 0.75) overlays.push({ prio: 0, draw: () => this._tag(sp.x, sp.y + 64, '🤝 Hub. Eksternal') });
       });
+      // Ruang rapat di sisi kanan (hanya saat ruang 2x1): meja panjang, kursi, jendela, tanaman.
+      if (CW > RW) {
+        const x0 = RW + GAP;
+        for (let k = 0; k < 3; k++) {
+          const xa = x0 + 0.8 + k * 3.9;
+          this.poly([W(xa, 0.02, 30), W(xa + 3.0, 0.02, 30), W(xa + 3.0, 0.02, 70), W(xa, 0.02, 70)], '#bae6fd', '#78350f');
+        }
+        add(x0 + 6.5 + 3.4, () => {
+          this.box(ox + x0 + 2.5, oy + 2.8, 0, 7.0, 2.4, 22, '#5b3416', { top: '#7c4a24' });
+        });
+        for (let k = 0; k < 4; k++) {
+          const cx = x0 + 3.4 + k * 1.7;
+          add(cx + 2.0, () => this.box(ox + cx, oy + 1.8, 0, 0.9, 0.7, 12, '#1e3a8a', { top: '#1e40af' }));
+          add(cx + 5.8, () => this.box(ox + cx, oy + 5.5, 0, 0.9, 0.7, 12, '#1e3a8a', { top: '#1e40af' }));
+        }
+        for (const [px, py] of [[CW - 0.6, 0.6], [CW - 0.6, RD - 1.0]]) {
+          add(px + py, () => {
+            this.box(ox + px - 0.2, oy + py - 0.2, 0, 0.45, 0.45, 16, '#c2410c');
+            const p = W(px, py, 30);
+            c.fillStyle = '#16a34a';
+            for (const [dx, dy, r] of [[0, -6, 10], [-7, 0, 8], [7, 0, 8]]) {
+              c.beginPath(); c.arc(p.x + dx, p.y + dy, r, 0, Math.PI * 2); c.fill();
+            }
+          });
+        }
+      }
       objs.sort((a, b) => a.depth - b.depth);
       for (const o of objs) o.fn();
 
       // Label & keterangan papan
-      const lab = W(RW / 2, -0.3, WALL_H + 22);
+      const lab = W(CW / 2, -0.3, WALL_H + 22);
       const ls = this.toScreen(lab.x, lab.y);
       overlays.push({ prio: 1, draw: () => this._roomLabel(ls.x, ls.y, { div: { name: '👑 Ruang CEO' }, color: '#facc15' }, `✅ ${dos} lakukan · ⛔ ${donts} jangan · 🏷️ ${this.divisions.length} niche`) });
       if (this.cam.zoom > 0.75) {
@@ -1329,7 +1389,7 @@
         const sh = this.toScreen(W(0.5, 7.9, 0).x, W(0.5, 7.9, 0).y);
         overlays.push({ prio: 0, draw: () => this._tag(sh.x, sh.y, '🗂️ Catatan') });
       }
-      const corners = [W(0, 0), W(RW, 0), W(RW, RD), W(0, RD)].map((q) => this.toScreen(q.x, q.y));
+      const corners = [W(0, 0), W(CW, 0), W(CW, RD), W(0, RD)].map((q) => this.toScreen(q.x, q.y));
       this.hits.push({ poly: corners, ceo: true });
     }
 
@@ -2593,6 +2653,7 @@
   }
 
   window.Office = Office;
+  window.PixelLed = { draw: drawPixelText, width: pixelTextWidth, on: LED_ON, off: LED_OFF };
   window.OFFICE_STATIONS = STATIONS;
   window.OFFICE_SOCIAL = SOCIAL;
 })();
