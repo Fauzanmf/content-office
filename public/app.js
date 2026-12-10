@@ -1337,7 +1337,7 @@
         el('div', { class: 'muted small', text: `${status}${S.social && S.social.mock ? ' (mode simulasi: upload tiruan)' : ''}` }),
         el('div', { class: 'small', text: `Kanal tujuan: ${chanLabel(d)}` }),
         el('div', { class: 'row', style: 'margin-top:6px' }, [
-          el('button', { class: `btn small ${social.paused ? '' : 'ghost'}`, text: social.paused ? '▶ Lanjutkan sosmed divisi' : '⏸ Jeda sosmed divisi', onclick: () => saveSocial(d, { paused: !social.paused }, social.paused ? '▶ Sosmed divisi dilanjutkan.' : '⏸ Sosmed divisi dijeda.') }),
+          el('button', { class: `btn small ${social.paused ? '' : 'ghost'}`, text: social.paused ? 'Lanjutkan sosmed divisi' : 'Jeda sosmed divisi', onclick: () => saveSocial(d, { paused: !social.paused }, social.paused ? 'Sosmed divisi dilanjutkan.' : 'Sosmed divisi dijeda.') }),
           el('button', { class: 'btn small ghost', text: 'Rak video', title: 'Semua video divisi ini, hasil & analitiknya', onclick: () => openShelf(d.id) }),
         ]),
         warn,
@@ -1698,7 +1698,7 @@
     const g = (window.SOCIAL_GUIDES || {})[id];
     const lvl = { Mudah: 'done', Sedang: 'queued', Sulit: 'error' }[g.level] || '';
     return el('div', { class: 'guide' }, [
-      el('div', { class: 'row wrap', style: 'gap:6px' }, [el('span', { class: `pill ${lvl}`, style: 'flex:0 0 auto', text: `Tingkat: ${g.level}` }), el('span', { class: 'pill', style: 'flex:0 0 auto', text: `⏱ ${g.time}` })]),
+      el('div', { class: 'row wrap', style: 'gap:6px' }, [el('span', { class: `pill ${lvl}`, style: 'flex:0 0 auto', text: `Tingkat: ${g.level}` }), el('span', { class: 'pill', style: 'flex:0 0 auto', text: `Waktu: ${g.time}` })]),
       el('h4', { text: 'Yang perlu disiapkan' }),
       el('ul', { class: 'small' }, g.need.map((n) => el('li', { text: n }))),
       el('h4', { text: 'Langkah-langkah' }),
@@ -1933,66 +1933,135 @@
     return el('div', { class: 'muted small consent' }, parts);
   }
 
+  // ---------- daftar platform ----------
+  // Satu baris per platform: nama, status, satu kalimat. Detail terbuka satu per satu. Pencarian dan filter
+  // muncul bila barisnya lebih dari PLAT_FILTER_MIN, supaya puluhan platform tidak perlu digulir satu per satu.
+  const PLAT_FILTER_MIN = 5;
+  const listState = {};
+  function platRow(key, name) {
+    const pill = el('span', { class: 'pill' });
+    const sum = el('span', { class: 'plat-sum' });
+    const body = el('div', { class: 'plat-body' });
+    const row = el('details', { class: 'plat', 'data-k': key, 'data-name': String(name).toLowerCase() }, [
+      el('summary', {}, [el('b', { class: 'plat-name', text: name }), pill, sum]),
+      body,
+    ]);
+    return { row, pill, sum, body };
+  }
+  function setPlat(r, { label, tone, summary, need, done }) {
+    r.pill.textContent = label;
+    r.pill.className = `pill ${tone || ''}`;
+    r.sum.textContent = summary || '';
+    r.sum.title = summary || '';
+    r.row.dataset.need = need ? '1' : '';
+    r.row.dataset.done = done ? '1' : '';
+  }
+  // rows: [{ row }] dengan row.dataset.name/need/done. noun: kata benda untuk label ("platform", "divisi").
+  function platList(scope, rows, noun, doneLabel) {
+    const st = listState[scope] || (listState[scope] = { q: '', f: '' });
+    const list = el('div', { class: 'plat-list' }, rows.map((r) => r.row));
+    const none = el('div', { class: 'empty', hidden: '', text: `Tidak ada ${noun} yang cocok. Ubah kata kunci atau filter.` });
+    const count = el('span', { class: 'muted small', role: 'status' });
+    const apply = () => {
+      const q = st.q.trim().toLowerCase();
+      let shown = 0;
+      for (const r of rows) {
+        const ok = (!q || r.row.dataset.name.includes(q)) && (!st.f || r.row.dataset[st.f]);
+        r.row.hidden = !ok;
+        if (ok) shown++;
+      }
+      none.hidden = shown > 0 || !rows.length;
+      count.textContent = `${shown} dari ${rows.length} ${noun}`;
+    };
+    list.addEventListener('toggle', (e) => {
+      if (e.target.open && e.target.parentNode === list) for (const r of rows) if (r.row !== e.target && r.row.tagName === 'DETAILS') r.row.open = false;
+    }, true);
+    const tools = rows.length > PLAT_FILTER_MIN ? el('div', { class: 'plat-tools' }, [
+      el('input', { type: 'search', 'aria-label': `Cari ${noun}`, placeholder: `Cari ${noun}`, value: st.q, oninput: (e) => { st.q = e.target.value; apply(); } }),
+      el('select', { 'aria-label': `Filter ${noun}`, onchange: (e) => { st.f = e.target.value; apply(); } }, [['', 'Semua'], ['need', 'Perlu tindakan'], ['done', doneLabel]].map(([v, t]) => el('option', { value: v, text: t, selected: st.f === v ? '' : undefined }))),
+      count,
+    ]) : null;
+    if (!tools) { st.q = ''; st.f = ''; }
+    apply();
+    return el('div', { class: 'plist' }, [tools, list, none]);
+  }
+  // Buka baris pertama yang perlu tindakan, kecuali pengguna sudah punya pilihan sendiri.
+  function openFirstNeed(rows) {
+    const r = rows.find((x) => x.row.dataset.need);
+    if (r && r.row.tagName === 'DETAILS') r.row.open = true;
+  }
+  const hint = (text, more) => el('div', { class: 'helptext' }, [el('div', { class: 'muted small', text }), more ? el('details', { class: 'more' }, [el('summary', { text: 'Selengkapnya' }), el('div', { text: more })]) : null]);
+
+  function platState(p, a, ready, targeted) {
+    if (!p.available) return { label: 'Segera hadir', summary: `Fase ${p.phase}` };
+    if (a.error) return { label: 'Gagal', tone: 'error', summary: a.error, need: true };
+    if (a.connected) return { label: 'Terhubung', tone: 'done', summary: `${a.name || a.accountId}${targeted ? '' : ' · bukan tujuan unggah'}`, done: true };
+    if (!ready) return { label: 'Menunggu setup kantor', summary: 'Setup aplikasi dikerjakan di Ruang CEO', need: targeted };
+    return { label: 'Belum terhubung', summary: targeted ? 'Tujuan unggah, akun belum dihubungkan' : 'Belum jadi tujuan unggah', need: targeted };
+  }
+  const QUOTA_NOTE = {
+    youtube: 'Hari mengikuti zona waktu Pasifik. Batas harian mengikuti kuota proyek Google Cloud.',
+    tiktok: 'Hari mengikuti UTC. Batas harian ditentukan TikTok.',
+  };
+  // Isi dinamis satu platform di detail divisi: status akun dan tombol hubungkan/putuskan.
+  function accSlot(p, d, a, ready) {
+    if (!p.available) return [hint('Belum tersedia. Persiapan aplikasinya ada di Ruang CEO.')];
+    const out = [];
+    if (a.connected) {
+      out.push(kv([
+        ['Akun', a.name || a.accountId],
+        ['Terhubung sejak', a.connectedAt ? fmtTime(a.connectedAt) : ''],
+        ['Upload hari ini', String(a.quota && a.quota.day ? a.quota.uploads : 0)],
+        ['Token akses', a.tokenExpiresAt ? `sampai ${fmtTime(a.tokenExpiresAt)}, diperbarui otomatis` : ''],
+      ]));
+      if (QUOTA_NOTE[p.id]) out.push(hint(QUOTA_NOTE[p.id]));
+    }
+    if (a.error) out.push(el('div', { class: 'small error', text: a.error }));
+    const btns = [];
+    if (!ready) {
+      out.push(hint(`Aplikasi ${p.name} kantor belum disetup. Setup sekali di Ruang CEO berlaku untuk semua divisi.`));
+      btns.push(el('button', { type: 'button', class: 'btn small primary', text: 'Buka setup di Ruang CEO', onclick: () => openExternal() }));
+    } else if (!a.connected || a.error) {
+      out.push(hint(p.id === 'youtube' ? 'Login ke akun Google pemilik kanal. Kalau ada beberapa kanal, Google menanyakan yang dipakai.' : p.id === 'tiktok' ? 'Login ke akun TikTok milik divisi ini dan setujui izin yang diminta.' : `Login ke akun ${p.name} milik divisi ini.`));
+      btns.push(el('a', { class: 'btn small primary', href: `/api/oauth/${p.id}/start?division=${encodeURIComponent(d.id)}`, text: a.connected ? 'Hubungkan ulang' : 'Hubungkan' }));
+      if (p.id === 'youtube') out.push(el('details', { class: 'more' }, [el('summary', { text: 'Izin dan cara mencabut akses' }), consentNote()]));
+    }
+    if (a.connected) btns.push(el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Putuskan', onclick: async () => {
+      if (!confirm(`Putuskan akun ${p.name} dari divisi ${d.name}? Akses aplikasi di akun itu juga dicabut.`)) return;
+      try {
+        await api(`/api/divisions/${d.id}/social/${p.id}`, { method: 'DELETE' });
+        $('socMsg').textContent = `Akun ${p.name} diputuskan.`;
+      } catch (err) {
+        $('socMsg').textContent = `Gagal: ${err.message}`;
+      }
+    } }));
+    if (btns.length) out.push(el('div', { class: 'acc-btns' }, btns));
+    return out;
+  }
+
+  // Formulir dibangun sekali per divisi; pembaruan realtime hanya menyegarkan status tiap baris.
+  let socUi = null; // { divisionId, rows: Map(platformId -> baris), form }
+  function fillSocRows(d) {
+    const accounts = (d.social || {}).accounts || {};
+    for (const p of platformsInfo()) {
+      const r = socUi.rows.get(p.id);
+      if (!r) continue;
+      const a = accounts[p.id] || {};
+      const ready = socialReady(p.id);
+      setPlat(r, platState(p, a, ready, r.check ? r.check.checked : false));
+      r.acc.replaceChildren(...accSlot(p, d, a, ready));
+    }
+  }
+
   function renderSocialSettings(d) {
     const box = $('socBody');
-    const social = d.social || {};
-    const accounts = social.accounts || {};
-    // Kartu akun selalu diperbarui; formulir hanya dibangun ulang saat divisi berganti atau setelah disimpan.
-    const accCards = platformsInfo().map((p) => {
-      const a = accounts[p.id] || {};
-      const exp = a.tokenExpiresAt;
-      const quota = a.quota && a.quota.day ? a.quota.uploads : 0;
-      const lines = [];
-      let state = ['Belum terhubung', ''];
-      if (!p.available) state = ['Segera hadir', 'muted'];
-      else if (a.connected) state = [`Terhubung: ${a.name || a.accountId}`, 'ok'];
-      else if (!socialReady(p.id)) state = ['Koneksi kantor belum disiapkan', 'muted'];
-      const note = !p.available
-        ? `Fase ${p.phase}. Persiapan aplikasinya diurus Manager Hubungan Eksternal di Ruang CEO.`
-        : a.connected
-          ? `Sejak ${fmtTime(a.connectedAt)} · upload hari ini: ${quota}${p.id === 'youtube' ? ' (zona waktu Pasifik; batas mengikuti kuota proyek Google Cloud)' : p.id === 'tiktok' ? ' (hari UTC; batas harian ditentukan TikTok)' : ''}${exp ? ` · token akses s.d. ${fmtTime(exp)} (diperbarui otomatis)` : ''}`
-          : !socialReady(p.id)
-            ? `Aplikasi ${p.name} kantor belum disetup. Manager Hubungan Eksternal di Ruang CEO perlu menyiapkannya sekali (berlaku untuk semua divisi), baru akun divisi ini bisa dihubungkan.`
-            : p.id === 'youtube'
-              ? 'Klik Hubungkan lalu login ke akun Google pemilik kanal. Jika satu akun punya beberapa kanal, Google akan menanyakan kanal mana yang dipakai.'
-              : p.id === 'tiktok'
-                ? 'Klik Hubungkan lalu login ke akun TikTok milik divisi ini dan setujui izin yang diminta (profil dasar, posting, kirim ke draf, daftar video).'
-                : '';
-      lines.push(el('div', { class: 'acc-status' }, [el('span', { class: state[1] === 'ok' ? '' : 'muted', text: state[0] })]));
-      if (a.error) lines.push(el('div', { class: 'small error', text: a.error }));
-      if (note && p.available && !socialReady(p.id)) lines.push(el('div', { class: 'small', style: 'color:#fcd34d', text: `${note}` }));
-      else if (note) lines.push(el('details', { class: 'more' }, [el('summary', { text: 'Keterangan' }), el('div', { class: 'muted small', text: note })]));
-      const connectHref = `/api/oauth/${p.id}/start?division=${encodeURIComponent(d.id)}`;
-      const btns = [];
-      if (p.available) {
-        const ready = socialReady(p.id);
-        if (ready && (!a.connected || a.error)) {
-          btns.push(el('a', { class: 'btn small primary', href: connectHref, text: a.connected ? 'Hubungkan ulang' : 'Hubungkan' }));
-          if (p.id === 'youtube') lines.push(consentNote());
-        }
-        if (!ready) btns.push(el('button', { type: 'button', class: 'btn small', title: 'Setup koneksi aplikasi ada di Ruang CEO', text: 'Minta setup ke Hub. Eksternal', onclick: () => openExternal() }));
-      }
-      if (p.available && a.connected) btns.push(el('button', { class: 'btn small quiet danger push', text: 'Putuskan', onclick: async () => {
-        if (!confirm(`Putuskan akun ${p.name} dari divisi ${d.name}? Akses aplikasi di akun itu juga dicabut.`)) return;
-        try {
-          await api(`/api/divisions/${d.id}/social/${p.id}`, { method: 'DELETE' });
-          $('socMsg').textContent = `Akun ${p.name} diputuskan.`;
-        } catch (err) {
-          $('socMsg').textContent = `Gagal: ${err.message}`;
-        }
-      } }));
-      return el('div', { class: `acc ${a.connected ? 'on' : ''} ${a.error ? 'bad' : ''} ${p.available ? '' : 'soon'}` }, [el('div', { class: 'item-head' }, [el('b', { text: p.name })]), ...lines, btns.length ? el('div', { class: 'acc-btns' }, btns) : null]);
-    });
-    const accWrap = el('div', { class: 'accs' }, accCards);
-    const existing = box.querySelector('.accs');
-    if (S.sosmed.formFor === d.id && existing && box.querySelector('form.socform')) {
-      existing.replaceWith(accWrap);
-      return;
-    }
+    const plats = platformsInfo();
+    if (S.sosmed.formFor === d.id && socUi && socUi.divisionId === d.id && socUi.rows.size === plats.length && box.contains(socUi.form)) return fillSocRows(d);
+    const wasOpen = socUi && socUi.divisionId === d.id ? [...socUi.rows].filter(([, r]) => r.row.open).map(([id]) => id) : [];
     S.sosmed.formFor = d.id;
 
+    const social = d.social || {};
     const targets = social.targets || [];
-    const tgtBoxes = platformsInfo().map((p) => el('label', { class: 'check' }, [el('input', { type: 'checkbox', name: 'target', value: p.id, checked: targets.includes(p.id) ? '' : undefined, disabled: p.available ? undefined : '' }), ` ${p.name}${p.available ? '' : ' (segera)'}`]));
     const visSel = el('select', { name: 'vis' }, [['public', 'Publik'], ['unlisted', 'Tidak publik (unlisted)'], ['private', 'Privat']].map(([v, t]) => el('option', { value: v, text: t, selected: ((social.visibility || {}).youtube || 'public') === v ? '' : undefined })));
     const ttMode = el('select', { name: 'ttmode' }, [['inbox', 'Kirim ke draf'], ['direct', 'Langsung tayang']].map(([v, t]) => el('option', { value: v, text: t, selected: (social.tiktokMode || 'inbox') === v ? '' : undefined })));
     const ttVis = el('select', { name: 'ttvis' }, [['SELF_ONLY', 'Hanya saya'], ['FOLLOWER_OF_CREATOR', 'Pengikut'], ['MUTUAL_FOLLOW_FRIENDS', 'Teman (saling mengikuti)'], ['PUBLIC_TO_EVERYONE', 'Semua orang']].map(([v, t]) => el('option', { value: v, text: t, selected: ((social.visibility || {}).tiktok || 'SELF_ONLY') === v ? '' : undefined })));
@@ -2004,26 +2073,53 @@
     const suffix = el('textarea', { name: 'suffix', rows: '2', maxlength: '1000', placeholder: 'Misal: Ikuti kanal ini untuk fakta seru setiap hari!' });
     suffix.value = (social.template || {}).captionSuffix || '';
     const tags = el('input', { name: 'tags', value: ((social.template || {}).hashtags || []).join(' '), placeholder: '#shorts #sains' });
+
+    // Opsi khusus platform hanya muncul di dalam baris platformnya.
+    const optionsOf = {
+      youtube: () => [
+        el('label', {}, ['Visibilitas', visSel]),
+        el('label', { class: 'check' }, [kids, ' Dibuat untuk anak-anak']),
+        hint('Wajib dicentang untuk niche anak, misal dongeng anak.', 'Salah mengisi bisa melanggar aturan YouTube dan COPPA.'),
+        el('label', { class: 'check' }, [ai, ' Tandai sebagai konten buatan AI']),
+      ],
+      tiktok: () => [
+        el('label', {}, ['Cara posting', ttMode]),
+        hint('Draf: video masuk kotak masuk aplikasi TikTok dan ditayangkan sendiri oleh pemilik akun.', 'Caption tidak ikut terkirim karena API TikTok tidak menerimanya; salin dari detail video. Langsung tayang: video tayang otomatis dengan caption dari kantor.'),
+        el('label', {}, ['Privasi saat langsung tayang', ttVis]),
+        hint('Sebelum aplikasi lolos audit TikTok, hanya "Hanya saya" yang diterima.', 'Akun tujuan juga harus privat. Pilihan yang tidak tersedia untuk akun jatuh ke "Hanya saya".'),
+      ],
+    };
+
+    const rows = new Map();
+    for (const p of plats) {
+      const r = platRow(`soc-${p.id}`, p.name);
+      r.check = el('input', { type: 'checkbox', name: 'target', value: p.id, checked: targets.includes(p.id) ? '' : undefined, disabled: p.available ? undefined : '' });
+      r.check.addEventListener('change', () => fillSocRows(divOf(S.sosmed.divisionId) || d));
+      r.acc = el('div', { class: 'plat-acc' });
+      const opts = p.available && optionsOf[p.id] ? optionsOf[p.id]() : [];
+      r.body.append(
+        el('label', { class: 'check' }, [r.check, ` Unggah video divisi ini ke ${p.name}`]),
+        r.acc,
+        opts.length ? el('div', { class: 'plat-opts' }, opts) : null,
+      );
+      rows.set(p.id, r);
+    }
+
     const form = el('form', { class: 'form socform' }, [
-      el('h4', { text: 'Platform tujuan' }),
-      el('div', { class: 'checks' }, tgtBoxes),
-      el('h4', { text: 'Zona waktu antrean' }),
-      el('div', { class: 'muted small', text: 'Antrean dibuat dan dikelola di tab Antrean. Jam antrean mengikuti zona waktu ini.' }),
-      el('label', {}, ['Zona waktu', el('input', { name: 'tz', value: social.tz || 'Asia/Jakarta', list: 'tzList' }), el('datalist', { id: 'tzList' }, ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC', 'America/New_York', 'Europe/London'].map((z) => el('option', { value: z })))]),
-      el('h4', { text: 'Unggahan YouTube' }),
-      el('label', {}, ['Visibilitas', visSel]),
-      el('label', { class: 'check' }, [kids, ' Dibuat untuk anak-anak (made for kids)']),
-      el('div', { class: 'muted small', text: 'WAJIB dicentang untuk niche anak (misal dongeng anak). Salah mengisi bisa melanggar aturan YouTube/COPPA.' }),
-      el('label', { class: 'check' }, [ai, ' Tandai sebagai konten buatan AI / sintetis']),
-      el('h4', { text: 'Unggahan TikTok' }),
-      el('label', {}, ['Cara posting', ttMode]),
-      el('div', { class: 'muted small', text: 'Kirim ke draf: video masuk kotak masuk aplikasi TikTok dan pemilik akun yang menayangkannya. Caption tidak ikut terkirim (API TikTok tidak menerimanya); salin dari detail video. Langsung tayang: video tayang otomatis dengan caption dari kantor.' }),
-      el('label', {}, ['Privasi saat langsung tayang', ttVis]),
-      el('div', { class: 'muted small', text: 'Sebelum aplikasi TikTok lolos audit, hanya "Hanya saya" yang diterima, dan akun tujuan harus privat. Pilihan yang tidak tersedia untuk akun jatuh ke "Hanya saya".' }),
-      el('h4', { text: 'Template caption' }),
-      el('label', {}, ['Teks penutup (ditambahkan ke setiap deskripsi/caption)', suffix]),
-      el('label', {}, ['Hashtag tetap', tags]),
-      el('div', { class: 'row end' }, [el('button', { class: 'btn primary small', type: 'submit', text: 'Simpan pengaturan' })]),
+      el('details', { class: 'fold', 'data-k': 'soc-general' }, [
+        el('summary', { text: `Zona waktu dan template caption · ${social.tz || 'Asia/Jakarta'}` }),
+        el('div', { class: 'fold-body' }, [
+          el('label', {}, ['Zona waktu antrean', el('input', { name: 'tz', value: social.tz || 'Asia/Jakarta', list: 'tzList' }), el('datalist', { id: 'tzList' }, ['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'UTC', 'America/New_York', 'Europe/London'].map((z) => el('option', { value: z })))]),
+          el('label', {}, ['Teks penutup caption', suffix]),
+          el('label', {}, ['Hashtag tetap', tags]),
+          hint('Teks penutup dan hashtag ditambahkan ke setiap deskripsi dan caption.'),
+        ]),
+      ]),
+      section('Platform', [
+        hint('Centang platform tujuan unggah, lalu hubungkan akunnya.'),
+        platList('soc', [...rows.values()], 'platform', 'Terhubung'),
+      ]),
+      el('div', { class: 'savebar' }, [el('button', { class: 'btn primary small', type: 'submit', text: 'Simpan pengaturan' })]),
     ]);
     form.onsubmit = (e) => {
       e.preventDefault();
@@ -2038,8 +2134,13 @@
         template: { captionSuffix: f.suffix.value, hashtags: f.tags.value.split(/[\s,]+/).filter(Boolean) },
       }, 'Pengaturan sosmed disimpan.');
     };
-    box.replaceChildren(el('h4', { text: 'Akun' }), accWrap, form);
+    socUi = { divisionId: d.id, rows, form };
+    fillSocRows(d);
+    box.replaceChildren(form);
+    if (wasOpen.length) wasOpen.forEach((id) => { const r = rows.get(id); if (r) r.row.open = true; });
+    else openFirstNeed([...rows.values()]);
   }
+
 
   // Bangun ulang isi panel tanpa menutup <details data-k> yang sedang dibuka pengguna.
   function rebuild(box, nodes) {
@@ -2081,14 +2182,6 @@
       ]),
     );
   }
-  function extCard(title, ok, statusText, lines, btns) {
-    return el('div', { class: `acc ${ok === true ? 'on' : ok === false ? 'bad' : 'soon'}` }, [
-      el('div', { class: 'item-head' }, [el('b', { text: title })]),
-      el('div', { class: 'acc-status' }, [el('span', { class: ok === true ? '' : 'muted', text: statusText })]),
-      ...lines.filter(Boolean).map((t) => (typeof t === 'string' ? el('div', { class: 'muted small', text: t }) : t)),
-      btns && btns.filter(Boolean).length ? el('div', { class: 'acc-btns' }, btns.filter(Boolean)) : null,
-    ]);
-  }
   function renderExternal() {
     renderExternalSummary();
     if (S.tab !== 'external') return;
@@ -2102,74 +2195,65 @@
     const mock = !!soc.mock;
     const ytReady = socialReady('youtube');
     const src = (s) => (s === 'env' ? 'diatur dari .env' : s === 'app' ? 'diisi dari kantor' : '');
-
-    const flow = el('ol', { class: 'guide-steps' }, [
-      el('li', {}, [el('b', { text: `Manager Hubungan Eksternal (di sini)${ytReady ? ' ' : ''}` }), el('div', { class: 'small', text: 'Menyiapkan aplikasi tiap platform sekali saja: alamat kantor + Client ID & secret. Berlaku untuk semua divisi.' })]),
-      el('li', {}, [el('b', { text: 'Manajer Sosmed tiap divisi' }), el('div', { class: 'small', text: 'Klik Hubungkan lalu login ke akun/kanal milik divisi itu. Tidak perlu mengisi Client ID lagi.' })]),
-      el('li', {}, [el('b', { text: 'Berjalan otomatis' }), el('div', { class: 'small', text: 'Video yang lolos QC diunggah sesuai jadwal; hasil dan statistiknya terlihat di Rak video.' })]),
-    ]);
-
     const pol = st.policy || {};
-    const polBoth = !!(pol.privacyUrl && pol.termsUrl);
-    const base = el('div', { class: 'accs' }, [
-      mock ? null : extCard('Alamat kantor', !!st.publicUrl.value, st.publicUrl.value || 'Belum diisi', [
-        st.publicUrl.value ? `${src(st.publicUrl.source)} · dipakai untuk alamat kembali (redirect) setelah login platform.` : 'Diisi di langkah 1 Setup YouTube.',
+
+    const base = mock ? null : section('Fondasi kantor', [
+      kv([
+        ['Alamat kantor', st.publicUrl.value ? `${st.publicUrl.value}${src(st.publicUrl.source) ? ` (${src(st.publicUrl.source)})` : ''}` : 'Belum diisi. Diisi di langkah 1 setup YouTube.'],
+        ['Kebijakan privasi', pol.privacyUrl || 'Belum diisi'],
+        ['Ketentuan layanan', pol.termsUrl || 'Belum diisi'],
       ]),
-      mock ? null : extCard('Kebijakan privasi & ketentuan', polBoth ? true : null, polBoth ? 'Terisi' : 'Belum lengkap', [
-        polBoth ? null : 'Wajib sebelum aplikasi Google dipublish dan diaudit. Selama masih Testing boleh kosong.',
-        pol.privacyUrl ? el('div', { class: 'small one' }, ['Privasi: ', el('a', { href: pol.privacyUrl, target: '_blank', rel: 'noopener', text: pol.privacyUrl })]) : null,
-        pol.termsUrl ? el('div', { class: 'small one' }, ['Ketentuan: ', el('a', { href: pol.termsUrl, target: '_blank', rel: 'noopener', text: pol.termsUrl })]) : null,
-      ], [el('button', { type: 'button', class: 'btn small ghost', text: 'Atur tautan', onclick: openYoutubeSetup })]),
+      hint('Alamat kantor dipakai untuk alamat kembali setelah login platform.', 'Kebijakan privasi dan ketentuan wajib sebelum aplikasi Google dipublish dan diaudit. Selama masih Testing boleh kosong.'),
+      el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn small ghost', text: 'Atur tautan', onclick: openYoutubeSetup })]),
     ]);
 
-    const platformCards = platformsInfo().map((p) => {
+    const SETUP = {
+      youtube: { open: openYoutubeSetup, reset: resetYoutubeSetup, canReset: canResetYoutube, what: 'Client Google', need: 'Perlu Client ID dan secret dari proyek Google Cloud milikmu (±10 menit, sekali saja)' },
+      tiktok: { open: openTiktokSetup, reset: resetTiktokSetup, canReset: canResetTiktok, what: 'Aplikasi TikTok', need: 'Perlu Client key dan secret dari TikTok for Developers. Review TikTok memakan waktu, mulai lebih awal' },
+    };
+    const platRows = platformsInfo().map((p) => {
+      const r = platRow(`ext-${p.id}`, p.name);
       const guide = window.SOCIAL_GUIDES && window.SOCIAL_GUIDES[p.id];
       const guideBtn = guide && !mock ? el('button', { type: 'button', class: 'btn small ghost', text: 'Panduan', onclick: () => openGuide(p.id) }) : null;
-      if (!p.available) return extCard(`${p.name}`, null, `Segera hadir (fase ${p.phase})`, ['Akun bisnis dan app developer-nya sudah bisa disiapkan dari sekarang. Lihat panduan.'], [guideBtn]);
-      if (mock) return extCard(`${p.name}`, true, 'Siap (simulasi)', ['Mode simulasi memakai koneksi tiruan.'], []);
-      const ready = socialReady(p.id);
       const cfg = st[p.id] || {};
-      if (p.id === 'tiktok') {
-        return extCard(p.name, ready, ready ? 'Siap dipakai semua divisi' : cfg.configured ? 'Client tersimpan, tapi alamat kantor belum diisi' : 'Belum disetup', [
-          cfg.configured ? `Aplikasi TikTok milik kantor ini, ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client key dan Client secret dari app TikTok for Developers milikmu sendiri (sekali saja). Review dan audit TikTok memakan waktu, jadi mulai lebih awal.',
-        ], [
-          el('button', { type: 'button', class: `btn small ${ready ? 'ghost' : 'primary'}`, text: ready ? 'Ubah setup' : 'Mulai setup TikTok', onclick: openTiktokSetup }),
-          guideBtn,
-          canResetTiktok() ? el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Reset setup', onclick: () => resetTiktokSetup((m) => ($('extMsg').textContent = `Gagal reset: ${m}`)) }) : null,
-        ]);
+      const su = SETUP[p.id];
+      const ready = socialReady(p.id);
+      if (!p.available) {
+        setPlat(r, { label: 'Segera hadir', summary: `Fase ${p.phase}` });
+        r.body.append(hint('Akun bisnis dan app developer-nya sudah bisa disiapkan dari sekarang.'), el('div', { class: 'acc-btns' }, [guideBtn]));
+      } else if (mock) {
+        setPlat(r, { label: 'Siap (simulasi)', tone: 'done', summary: 'Koneksi tiruan, tanpa setup', done: true });
+      } else if (ready) {
+        setPlat(r, { label: 'Siap', tone: 'done', summary: 'Dipakai semua divisi', done: true });
+      } else if (cfg.configured) {
+        setPlat(r, { label: 'Belum lengkap', summary: 'Client tersimpan, alamat kantor belum diisi', need: true });
+      } else {
+        setPlat(r, { label: 'Belum disetup', summary: su ? su.need.split(/[.(]/)[0].trim() : 'Belum disetup', need: true });
       }
-      if (p.id !== 'youtube') return extCard(`${p.name}`, ready, ready ? 'Siap' : 'Belum disetup', [], [guideBtn]);
-      return extCard(`${p.name}`, ready, ready ? 'Siap dipakai semua divisi' : cfg.configured ? 'Client tersimpan, tapi fondasi belum lengkap' : 'Belum disetup', [
-        cfg.configured ? `Client Google milik kantor ini, ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client ID & Client secret dari proyek Google Cloud milikmu sendiri (±10 menit, sekali saja).',
-      ], [
-        el('button', { type: 'button', class: `btn small ${ready ? 'ghost' : 'primary'}`, text: ready ? 'Ubah setup' : 'Mulai setup YouTube', onclick: openYoutubeSetup }),
-        guideBtn,
-        canResetYoutube() ? el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Reset setup', onclick: () => resetYoutubeSetup((m) => ($('extMsg').textContent = `Gagal reset: ${m}`)) }) : null,
-      ]);
+      if (p.available && !mock) {
+        if (su) {
+          r.body.append(
+            kv([[su.what, cfg.configured ? `${src(cfg.source) || 'tersimpan'}${cfg.savedAt ? `, disimpan ${fmtTime(cfg.savedAt)}` : ''}` : '']]),
+            cfg.configured ? null : hint(su.need + '.'),
+            el('div', { class: 'acc-btns' }, [
+              el('button', { type: 'button', class: `btn small ${ready ? 'ghost' : 'primary'}`, text: ready ? 'Ubah setup' : `Mulai setup ${p.name}`, onclick: su.open }),
+              guideBtn,
+              su.canReset() ? el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Reset setup', onclick: () => su.reset((m) => ($('extMsg').textContent = `Gagal reset: ${m}`)) }) : null,
+            ]),
+          );
+          if (p.id === 'youtube') r.body.append(el('details', { class: 'more' }, [el('summary', { text: 'Kenapa memakai client Google sendiri?' }), el('div', { text: 'Ketentuan Google API melarang client ID dan secret dibagikan ke pihak lain atau ditanam di proyek open source, jadi kantor ini tidak membawa client bawaan.\nDengan client sendiri, kuota upload (100 video per hari per proyek), verifikasi, dan audit YouTube sepenuhnya milikmu.\nKalau setup macet, Reset setup memutus semua kanal dan menghapus client agar bisa diulang dari awal.' })]));
+        } else {
+          r.body.append(el('div', { class: 'acc-btns' }, [guideBtn]));
+        }
+      }
+      return r;
     });
-
-    const ownClient = mock ? null : el('details', { class: 'fold', 'data-k': 'ownclient' }, [
-      el('summary', { text: 'Kenapa tiap kantor memakai client Google sendiri?' }),
-      el('div', { class: 'fold-body' }, [
-        el('p', { class: 'small', text: 'Kode Kantor Digital terbuka untuk umum. Ketentuan Google API melarang client ID dan secret dibagikan ke pihak lain atau ditanam di proyek open source. Karena itu kantor ini tidak membawa client bawaan, dan tidak boleh memakai client milik pemasang lain.' }),
-        el('p', { class: 'small', text: 'Dengan client sendiri, kuota upload (100 video per hari per proyek), status verifikasi, dan audit YouTube sepenuhnya milikmu, dan kanal yang terhubung hanya bisa diakses kantor ini.' }),
-        el('p', { class: 'small', text: 'Kalau setup macet, pakai Reset setup di kartu YouTube: semua kanal diputus, client dihapus, lalu setup bisa diulang dari awal.' }),
-      ]),
-    ]);
-    const ytGuide = !mock && window.SOCIAL_GUIDES && window.SOCIAL_GUIDES.youtube
-      ? el('details', { class: 'fold', 'data-k': 'ytguide', open: ytReady ? null : '' }, [
-          el('summary', { text: 'Tata cara setup awal YouTube' }),
-          el('div', { class: 'fold-body' }, [
-            guideBody('youtube'),
-            el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary small', text: 'Isi alamat kantor & Client ID', onclick: openYoutubeSetup })]),
-          ]),
-        ])
-      : null;
 
     const divRows = S.divisions.map((d) => {
       const w = connectionIssue(d);
       const targets = (d.social && d.social.targets) || [];
-      return el('div', { class: 'item', onclick: () => openSocial(d.id, { view: 'settings' }) }, [
+      const go = () => openSocial(d.id, { view: 'settings' });
+      const row = el('div', { class: 'item', role: 'button', tabindex: '0', 'data-name': d.name.toLowerCase(), onclick: go, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } } }, [
         el('div', { class: 'item-head' }, [
           el('span', { class: 'dot', style: `background:${d.color}` }),
           el('span', { class: 'item-title', text: d.name }),
@@ -2177,22 +2261,21 @@
         ]),
         el('div', { class: 'item-sub one', title: chanLabel(d), text: `Akun: ${chanLabel(d)}` }),
       ]);
+      row.dataset.need = targets.length && w ? '1' : '';
+      row.dataset.done = targets.length && !w ? '1' : '';
+      return { row };
     });
+    openFirstNeed(platRows);
 
     rebuild(box, [
       mock ? el('div', { class: 'alert ok', text: 'Mode simulasi (MOCK_SOCIAL=1): semua koneksi tiruan, tidak perlu setup apa pun.' }) : null,
-      !mock && !ytReady ? el('div', { class: 'alert warn', text: 'Koneksi YouTube belum disiapkan. Divisi belum bisa menghubungkan kanalnya sampai setup di bawah selesai.' }) : null,
-      section('Alur koneksi', flow),
-      mock ? null : section('Fondasi kantor', base),
-      section('Aplikasi per platform', el('div', { class: 'accs' }, platformCards)),
-      ownClient,
-      ytGuide,
-      section('Akun tiap divisi', [
-        el('div', { class: 'muted small', text: 'Akun dihubungkan oleh Manajer Sosmed masing-masing divisi. Klik divisi untuk membukanya.' }),
-        divRows.length ? el('div', { class: 'list' }, divRows) : el('div', { class: 'empty', text: 'Belum ada divisi.' }),
-      ]),
+      !mock && !ytReady ? el('div', { class: 'alert warn', text: 'Koneksi YouTube belum disiapkan. Divisi belum bisa menghubungkan kanalnya sampai setup selesai.' }) : null,
+      section('Aplikasi per platform', platList('ext', platRows, 'platform', 'Siap')),
+      base,
+      section('Akun tiap divisi', divRows.length ? [hint('Akun dihubungkan di tab Sosmed tiap divisi. Klik divisi untuk membukanya.'), platList('extdiv', divRows, 'divisi', 'Terhubung')] : el('div', { class: 'empty', text: 'Belum ada divisi. Tambahkan divisi di Ruang CEO.' })),
     ]);
   }
+
 
   // ---------- Rak video ----------
   // Galeri semua video yang pernah dibuat per divisi: tonton, lihat hasil QC & analitik kanal,
