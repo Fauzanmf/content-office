@@ -46,7 +46,7 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 - **Asisten CEO** (karakter ungu di Ruang CEO): teman diskusi untuk saran apa pun tentang kantor. Ia membaca ringkasan kantor dan berkas video, tetapi berjalan **hanya dengan alat baca** (`--restricted --tools Read,Glob,Grep --strict-mcp-config`), terbatas di folder data, dan tidak bisa mengubah apa pun. Percakapan diingat sampai kamu menekan **Percakapan baru**.
 - **Ruang Server:** CPU, RAM, swap, disk, dan load mesin. Beban **kantor** (server, agen Claude, render, ffmpeg) dipisahkan dari **proses lain**, sehingga terlihat apakah kantor mengganggu service lain. Status service systemd lain juga bisa dipantau. Peringatan muncul jika RAM, swap, atau disk hampir penuh, atau CPU penuh terus-menerus.
 - **Pemakaian Claude per sesi:** setiap tahap staf dan setiap pertanyaan ke asisten dicatat (token masuk/keluar/cache, langkah, durasi, model, estimasi biaya), lengkap dengan rekap harian dan tanggal berakhirnya login Claude Code.
-- **Agen Sosmed** (fase 1: YouTube): video yang lolos QC masuk meja Manajer Sosmed, langsung diterbitkan (atau masuk antrean terjadwal bila kamu membuatnya), lalu diunggah sendiri tanpa menunggu proses lain. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram, Facebook, dan TikTok menyusul.
+- **Agen Sosmed** (YouTube dan TikTok): video yang lolos QC masuk meja Manajer Sosmed, langsung diterbitkan (atau masuk antrean terjadwal bila kamu membuatnya), lalu diunggah sendiri tanpa menunggu proses lain. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Instagram dan Facebook menyusul.
 - **Rak video:** galeri semua video per divisi (tab **Rak**). Satu halaman per video untuk menonton, melihat hasil QC, analitik tiap kanal, menyetujui atau menerbitkan, menambah aturan Do & Don't, meminta QC ulang, dan mengirim revisi. Yang paling sering dipakai (status, publikasi, analitik) selalu terlihat. QC, aturan, revisi, dan berkas ada di bagian yang bisa dilipat.
 - **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC, Thumbnail) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
 - **📦 Arsip Telegram (opsional):** file kerja video yang sudah selesai dikompres, dikirim ke channel Telegram private, lalu dihapus dari disk server (`final.mp4` dan berkas `.md` tetap disimpan). Saat video direvisi, file kerja otomatis diambil lagi dari arsip dan dicek checksum-nya. Indeks arsip di-pin di channel, dan `state.json` dicadangkan ke sana setiap hari. Tahap render juga ditunda jika sisa disk kurang dari `MIN_FREE_DISK_GB`. Lihat [Arsip Telegram](#arsip-telegram).
@@ -304,7 +304,7 @@ claude plugin marketplace update lemolab && claude plugin update lemo-opuscar@le
 
 Semua hasil tersimpan di `data/jobs/<divisi>/<tanggal-id>/`.
 
-### Agen Sosmed: upload otomatis ke YouTube
+### Agen Sosmed: upload otomatis ke YouTube dan TikTok
 
 Setiap video berstatus **SIAP UPLOAD** dari QC lebih dulu dibuatkan thumbnail oleh **Desainer Thumbnail**, lalu masuk ke meja **Manajer Sosmed** (staf berheadset di tiap ruangan). Video berstatus **PERLU PERBAIKAN** tidak pernah diunggah dan tidak dibuatkan thumbnail.
 
@@ -329,7 +329,14 @@ Client ID dan secret disimpan terenkripsi (AES-256-GCM) di `data/secrets/_app-yo
 
 Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PRIVACY_URL`, `TERMS_URL`). Kalau diisi di sana, nilai dari `.env` yang dipakai dan terkunci di aplikasi.
 
-**Panduan langkah demi langkah** untuk YouTube, Instagram, Facebook, dan TikTok ada di aplikasi: tombol **Panduan** di setiap kartu platform pada panel Manager Hubungan Eksternal (Ruang CEO). Isinya: yang perlu disiapkan, langkah dengan tautan langsung ke console, redirect URI siap salin, dan batasan tiap platform (misalnya TikTok hanya bisa posting privat sebelum lolos audit). Instagram, Facebook, dan TikTok sudah bisa disiapkan dari sekarang, karena proses review/audit mereka memakan waktu. Teks panduan ada di `public/guides.js`.
+**TikTok.** Setup dilakukan sekali di Ruang CEO (kartu TikTok: alamat kantor `https`, lalu Client key dan secret dari app di TikTok for Developers). Tiap divisi menghubungkan akunnya sendiri dan memilih cara posting di pengaturan sosmed:
+
+- **Kirim ke draf** (bawaan): video masuk kotak masuk aplikasi TikTok dan pemilik akun yang menayangkannya. API TikTok tidak menerima caption untuk mode ini, jadi caption disalin dari detail video (tombol **Salin caption**). Tidak terkena batasan audit.
+- **Langsung tayang**: video tayang otomatis dengan caption dari kantor. Sebelum aplikasi lolos audit TikTok, hanya privasi **Hanya saya** yang diterima dan akun tujuan harus privat. Privasi yang tidak tersedia untuk akun jatuh ke **Hanya saya**.
+
+Scope yang diminta: `user.info.basic`, `video.publish`, `video.upload`, `video.list`. Unggahan dipecah per 10 MB dan `publish_id` disimpan, jadi restart tidak menggandakan video. Video privat dan draf tidak punya tautan atau statistik; statistik hanya ditarik untuk video yang sudah publik. Token akses berlaku 2 jam (diperbarui otomatis) dan izin akun 180 hari. Kuota harian dihitung per hari UTC. Kode: `lib/social/tiktok.js`.
+
+**Panduan langkah demi langkah** untuk YouTube, Instagram, Facebook, dan TikTok ada di aplikasi: tombol **Panduan** di setiap kartu platform pada panel Manager Hubungan Eksternal (Ruang CEO). Isinya: yang perlu disiapkan, langkah dengan tautan langsung ke console, redirect URI siap salin, dan batasan tiap platform (misalnya TikTok hanya bisa posting privat sebelum lolos audit). Instagram dan Facebook sudah bisa disiapkan dari sekarang, karena proses review/audit mereka memakan waktu. Teks panduan ada di `public/guides.js`.
 
 **Kenapa Google Cloud Console tetap perlu dibuka sekali:** Google mewajibkan setiap aplikasi yang mengunggah ke YouTube punya OAuth client sendiri, dan pembuatannya tidak bisa lewat API.
 
@@ -344,6 +351,7 @@ Isian yang sama juga bisa ditaruh di `.env` (`PUBLIC_URL`, `SECRET_KEY`, `GOOGLE
 **Sehari-hari:**
 - **Antrean:** tambah dan hapus antrean, lihat video di tiap antrean beserta perkiraan jam tayangnya, keluarkan video dari antrean dengan tombol x (kembali ke rak), terbitkan sekarang atau batalkan, dan coba ulang yang gagal.
 - **Rak video:** galeri semua video yang pernah dibuat divisi itu (klik rak di ruangan divisi atau tab **Rak**). Di sana kamu bisa menonton, melihat hasil QC, analitik tiap kanal tempat video tayang, menambah aturan Do & Don't, meminta QC ulang atau revisi, dan menerbitkan, tanpa membuka menu Kerja.
+- **Tarik dari penayangan:** di detail video (tab **Rak** atau **Sosmed**) ada tombol **Tarik dari penayangan** untuk video yang sudah tayang. Pilih kanalnya (atau **Semua kanal**), lalu ketik `TARIK` untuk mengonfirmasi; tanpa dua langkah itu server menolak permintaannya. Di YouTube postingan dihapus lewat API, termasuk views dan komentarnya, dan tidak bisa dibatalkan. TikTok tidak menyediakan hapus lewat aplikasi lain, begitu juga video yang dikirim ke draf: kanal itu hanya ditandai ditarik, dan videonya kamu hapus sendiri di aplikasinya. Bila tidak ada kanal yang tayang lagi, video kembali ke rak berstatus **Ditarik dari penayangan** dan tidak pernah diunggah otomatis lagi (antrean, QC ulang, dan revisi tidak menyentuhnya). Satu-satunya jalan tayang lagi adalah tombol **Unggah ulang**, yang membuat postingan baru. Izin hapus (`youtube.force-ssl`) baru ditambahkan: kanal YouTube yang dihubungkan sebelum fitur ini perlu **Hubungkan ulang** satu kali, kalau tidak penarikannya ditolak YouTube dengan pesan yang menjelaskannya.
 - **CEO → Jeda semua:** menghentikan upload baru di semua divisi dalam ±30 detik. Upload yang sedang berjalan dibiarkan selesai.
 - Jika upload gagal, sistem mencoba ulang otomatis setelah 1 menit, 5 menit, 30 menit, 2 jam, lalu 6 jam. Jika token akun ditolak, video ditahan dan kartu akun meminta **Hubungkan ulang**. Restart server tidak membuat video terunggah dua kali.
 
@@ -386,6 +394,7 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `PUBLIC_URL` | — | Opsional, bisa diisi dari aplikasi. Alamat publik kantor untuk callback OAuth |
 | `SECRET_KEY` | otomatis | Opsional. Kunci enkripsi token dan client (64 hex). Kosong = dibuat otomatis di `data/secrets/.master-key` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | Opsional, bisa diisi dari aplikasi (Manager Hubungan Eksternal di Ruang CEO). Milikmu sendiri, jangan di-commit |
+| `TIKTOK_CLIENT_KEY` / `TIKTOK_CLIENT_SECRET` | — | Opsional, bisa diisi dari aplikasi (Manager Hubungan Eksternal di Ruang CEO). Dari app TikTok for Developers milikmu sendiri, jangan di-commit |
 | `PRIVACY_URL` / `TERMS_URL` | — | Opsional, bisa diisi dari aplikasi. Tautan https kebijakan privasi dan ketentuan kantor ini, wajib sebelum aplikasi Google dipublish dan diaudit |
 | `MOCK_SOCIAL` | ikut `MOCK_MODE` | Upload tiruan tanpa layanan luar |
 | `STATS_INTERVAL_HOURS` | `6` | Interval pembaruan views/likes |
@@ -461,7 +470,7 @@ lib/stages.js         definisi tahap & prompt staf (ubah di sini untuk mengubah 
 lib/monitor.js        pemantau CPU/RAM/disk/proses untuk Ruang Server
 lib/assistant.js      Asisten CEO (Claude Code mode baca saja)
 lib/publisher.js      Agen Sosmed: antrean terjadwal, upload, retry, statistik
-lib/social/           adaptor per platform (youtube.js, mock.js untuk simulasi)
+lib/social/           adaptor per platform (youtube.js, tiktok.js, mock.js untuk simulasi)
 lib/secrets.js        penyimpanan token & client sosmed terenkripsi (kunci otomatis)
 lib/appsetup.js       setup aplikasi sosmed dari UI (alamat kantor, client Google)
 lib/notify.js         webhook notifikasi opsional
@@ -481,7 +490,7 @@ SECURITY.md           cara melaporkan celah keamanan
 
 **Konvensi tampilan** (`public/`): arah desain lengkap ada di [DESIGN.md](DESIGN.md), dan perubahan UI wajib lolos checklist skill `antislop-ui` (lihat [CLAUDE.md](CLAUDE.md)). Ringkasnya: tanpa emoji atau panah dekoratif di tombol, judul, dan label. Emoji hanya untuk identitas (avatar staf, kanvas kantor). Informasi berupa daftar fakta memakai `kv()`, bagian bergaris memakai `section()`, dan isi sekunder dilipat dengan `details.fold` (beri `data-k` agar status buka/tutup bertahan saat data diperbarui). Satu aksi utama per kartu, aksi merusak memakai `btn quiet danger`, teks panjang dipotong dengan `longText()`.
 
-**Belum termasuk:** upload ke Instagram, Facebook, dan TikTok (fase berikutnya). Angka "≈ $" di panel adalah estimasi dari Claude Code, bukan tagihan.
+**Belum termasuk:** upload ke Instagram dan Facebook (fase berikutnya). Angka "≈ $" di panel adalah estimasi dari Claude Code, bukan tagihan.
 
 ---
 

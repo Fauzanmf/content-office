@@ -1062,9 +1062,9 @@
   }, 1000);
 
   // ---------- Manajer Sosmed ----------
-  const PUB_LABEL = { queued: 'Dalam antrean', held: 'Di rak', scheduled: 'Diterbitkan', uploading: 'Mengunggah', published: 'Tayang', partial: 'Tayang sebagian', failed: 'Gagal', cancelled: 'Dibatalkan' };
-  const PUB_PILL = { queued: 'queued', held: 'error', scheduled: 'running', uploading: 'running', published: 'done', partial: 'error', failed: 'error', cancelled: 'cancelled' };
-  const TARGET_LABEL = { pending: 'menunggu giliran', uploading: 'mengunggah', done: 'tayang', error: 'gagal, akan dicoba lagi', failed: 'gagal', waiting_account: 'menunggu akun dihubungkan' };
+  const PUB_LABEL = { queued: 'Dalam antrean', held: 'Di rak', scheduled: 'Diterbitkan', uploading: 'Mengunggah', published: 'Tayang', partial: 'Tayang sebagian', failed: 'Gagal', cancelled: 'Dibatalkan', withdrawn: 'Ditarik dari penayangan' };
+  const PUB_PILL = { queued: 'queued', held: 'error', scheduled: 'running', uploading: 'running', published: 'done', partial: 'error', failed: 'error', cancelled: 'cancelled', withdrawn: 'cancelled' };
+  const TARGET_LABEL = { pending: 'menunggu giliran', uploading: 'mengunggah', done: 'tayang', error: 'gagal, akan dicoba lagi', failed: 'gagal', waiting_account: 'menunggu akun dihubungkan', withdrawn: 'ditarik' };
   const fmtViews = (n) => new Intl.NumberFormat('id-ID', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
   const platformsInfo = () => (S.social && S.social.platforms) || [];
   const pInfo = (id) => platformsInfo().find((p) => p.id === id) || { id, name: id, emoji: '📤' };
@@ -1106,6 +1106,89 @@
       $(msgId).textContent = `Gagal: ${err.message}`;
     }
   }
+
+  // Tarik dari penayangan: langkah 1 memilih kanal (atau semua), langkah 2 meminta konfirmasi dengan mengetik TARIK.
+  const WITHDRAW_WORD = 'TARIK';
+  function openWithdraw(j, msgId = 'socMsg') {
+    const pub = j.publish;
+    const live = Object.entries(pub.targets).filter(([, t]) => t.status === 'done');
+    if (!live.length) return;
+    const canApi = (p, t) => !t.draft && !!pInfo(p).canWithdraw;
+    const title = titleOfPub(j);
+    const body = el('div', { class: 'form' });
+    const showPick = () => {
+      const boxes = live.map(([p, t]) => {
+        const cb = el('input', { type: 'checkbox', value: p });
+        const note = canApi(p, t) ? '' : t.draft ? 'Ada di draf aplikasi; hapus sendiri di sana, di sini hanya ditandai.' : `${pInfo(p).name} tidak menyediakan penghapusan lewat aplikasi lain; hapus sendiri di aplikasi ${pInfo(p).name}, di sini hanya ditandai.`;
+        return { p, cb, row: el('label', { class: 'check' }, [cb, el('span', {}, [` ${pInfo(p).name}`, el('span', { class: 'muted small', text: t.url ? ` · ${t.url}` : '' }), note ? el('div', { class: 'muted small', text: note }) : null])]) };
+      });
+      const all = el('input', { type: 'checkbox' });
+      const next = el('button', { class: 'btn small primary', type: 'submit', text: 'Lanjut', disabled: '' });
+      const sync = () => {
+        const on = boxes.filter((b) => b.cb.checked).length;
+        all.checked = on === boxes.length;
+        next.disabled = !on;
+      };
+      all.onchange = () => (boxes.forEach((b) => (b.cb.checked = all.checked)), sync());
+      boxes.forEach((b) => (b.cb.onchange = sync));
+      const form = el('form', { class: 'form' }, [
+        el('div', { class: 'muted small', text: `Pilih kanal tempat “${title}” ditarik dari penayangan.` }),
+        el('div', { class: 'wlist' }, [el('label', { class: 'check' }, [all, el('b', { text: ' Semua kanal' })]), ...boxes.map((b) => b.row)]),
+        el('div', { class: 'row end' }, [el('button', { class: 'btn small ghost', type: 'button', text: 'Batal', onclick: closeDialog }), next]),
+      ]);
+      form.onsubmit = (e) => (e.preventDefault(), showConfirm(boxes.filter((b) => b.cb.checked).map((b) => b.p)));
+      body.replaceChildren(form);
+    };
+    const showConfirm = (picked) => {
+      const names = picked.map((p) => pInfo(p).name).join(', ');
+      const fullyOut = live.every(([p]) => picked.includes(p));
+      const manual = picked.filter((p) => !canApi(p, pub.targets[p]));
+      const word = el('input', { autocomplete: 'off', spellcheck: 'false', 'aria-label': `Ketik ${WITHDRAW_WORD} untuk mengonfirmasi` });
+      const go = el('button', { class: 'btn small danger', type: 'submit', text: 'Tarik dari penayangan', disabled: '' });
+      word.oninput = () => (go.disabled = word.value.trim().toUpperCase() !== WITHDRAW_WORD);
+      const form = el('form', { class: 'form' }, [
+        el('div', { class: 'alert bad' }, [
+          el('div', { text: `Video “${title}” akan ditarik dari: ${names}.` }),
+          el('div', { class: 'small', text: 'Postingan di kanal itu dihapus, termasuk views, suka, dan komentarnya. Ini tidak bisa dibatalkan; mengunggah lagi membuat postingan baru dari nol.' }),
+          fullyOut ? el('div', { class: 'small', text: 'Tidak ada kanal yang tersisa, jadi video kembali ke rak dengan status ditarik dari penayangan. Video tidak akan diunggah otomatis lagi.' }) : null,
+          manual.length ? el('div', { class: 'small', text: `${manual.map((p) => pInfo(p).name).join(', ')}: hanya ditandai di sini. Hapus videonya sendiri di aplikasinya.` }) : null,
+        ]),
+        el('label', {}, [`Ketik ${WITHDRAW_WORD} untuk melanjutkan`, word]),
+        el('div', { class: 'row end' }, [el('button', { class: 'btn small ghost', type: 'button', text: 'Kembali', onclick: showPick }), go]),
+      ]);
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        go.disabled = true;
+        word.disabled = true;
+        go.textContent = 'Menarik…';
+        try {
+          const r = await api(`/api/jobs/${j.id}/publish/withdraw`, { method: 'POST', body: { platforms: picked, confirm: true } });
+          S.jobs.set(r.job.id, r.job);
+          renderSocial();
+          renderShelf();
+          showResult(r.results);
+        } catch (err) {
+          go.textContent = 'Tarik dari penayangan';
+          word.disabled = false;
+          go.disabled = false;
+          form.querySelector('.alert').append(el('div', { class: 'small error', text: `Gagal: ${err.message}` }));
+        }
+      };
+      body.replaceChildren(form);
+    };
+    const showResult = (results) => {
+      const rows = Object.entries(results).map(([p, r]) => el('div', { class: 'small' }, [el('b', { text: `${pInfo(p).name}: ` }), el('span', { class: r.ok ? 'muted' : 'error', text: r.ok ? (r.manual ? 'ditandai ditarik; hapus videonya sendiri di aplikasinya' : 'ditarik, postingan sudah dihapus') : `gagal. ${r.error}` })]));
+      const okAny = Object.values(results).some((r) => r.ok);
+      if (okAny) $(msgId).textContent = 'Video ditarik dari penayangan.';
+      body.replaceChildren(el('div', { class: 'form' }, [...rows, el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'button', text: 'Tutup', onclick: closeDialog })])]));
+    };
+    showPick();
+    openDialog('Tarik dari penayangan', body);
+  }
+  const titleOfPub = (j) => (j.publish && j.publish.meta && j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul';
+  const withdrawBtn = (j, msgId) => (j.publish && Object.values(j.publish.targets).some((t) => t.status === 'done') ? el('button', { class: 'btn small quiet danger push', text: 'Tarik dari penayangan', onclick: () => openWithdraw(j, msgId) }) : null);
+  const republishBtn = (j, platforms, msgId, text = 'Unggah ulang') =>
+    el('button', { class: 'btn small', text, title: 'Diunggah sekarang, hanya karena Anda menekan tombol ini', onclick: () => confirm(`Unggah ulang video ini${platforms ? ` ke ${platforms.map((p) => pInfo(p).name).join(', ')}` : ''} sekarang? Ini membuat postingan baru.`) && pubAction(j, 'republish', platforms ? { platforms } : {}, 'Mulai diunggah ulang.', msgId) });
 
   function sparkline(history, w = 300, h = 64) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -1340,6 +1423,7 @@
     const waiting = js.filter((j) => j.publish.status === 'queued').sort(fifo);
     const shelf = js.filter((j) => j.publish.status === 'held').sort(fifo);
     const failed = js.filter((j) => ['failed', 'partial'].includes(j.publish.status) && Object.values(j.publish.targets).some((t) => t.status === 'failed'));
+    const pulled = js.filter((j) => j.publish.status === 'withdrawn').sort((a, b) => (b.publish.withdrawnAt || 0) - (a.publish.withdrawnAt || 0));
     const live = js.filter((j) => ['scheduled', 'uploading'].includes(j.publish.status)).sort((a, b) => a.publish.scheduledAt - b.publish.scheduledAt);
     const titleOf = (j) => (j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul';
     const row = (j, sub, actions) =>
@@ -1406,6 +1490,9 @@
       shelf.length ? el('h4', { text: `Di rak, belum masuk antrean (${shelf.length})` }) : null,
       shelf.length ? el('div', { class: 'muted small', text: 'Video ini tidak diunggah otomatis. Masukkan ke antrean, terbitkan sekarang, atau batalkan.' }) : null,
       shelf.length ? el('div', { class: 'list' }, shelf.map((j) => row(j, `Lolos QC ${fmtTime(j.publish.createdAt)}`, [nowBtn(j), queues.length ? el('button', { class: 'btn small', text: 'Masukkan antrean', onclick: () => pubAction(j, 'requeue', {}, 'Masuk antrean.') }) : null, cancelBtn(j)]))) : null,
+      pulled.length ? el('h4', { text: `Ditarik dari penayangan (${pulled.length})` }) : null,
+      pulled.length ? el('div', { class: 'muted small', text: 'Video ini tidak diunggah otomatis lagi. Hanya tombol Unggah ulang di sini yang bisa menayangkannya lagi.' }) : null,
+      pulled.length ? el('div', { class: 'list' }, pulled.map((j) => row(j, `Ditarik ${fmtTime(j.publish.withdrawnAt || 0)}`, [republishBtn(j, null, 'socMsg')]))) : null,
       live.length ? el('h4', { text: `Sedang diterbitkan (${live.length})` }) : null,
       live.length ? el('div', { class: 'list' }, live.map((j) => row(j, j.publish.status === 'uploading' ? 'Mengunggah' : j.publish.scheduledAt > Date.now() ? `Dijadwalkan ${fmtAt(j.publish.scheduledAt, d)}` : 'Menunggu giliran unggah', [cancelBtn(j)]))) : null,
       failed.length ? el('h4', { text: `Gagal (${failed.length})` }) : null,
@@ -1432,22 +1519,27 @@
       ['held', 'cancelled', 'failed'].includes(st) && hasMeta ? el('button', { class: 'btn small', text: 'Masukkan antrean', onclick: () => pubAction(j, 'requeue', {}, 'Dimasukkan kembali.') }) : null,
       ['failed', 'partial'].includes(st) || Object.values(pub.targets).some((t) => ['failed', 'waiting_account'].includes(t.status)) ? el('button', { class: 'btn small', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.') }) : null,
       ['queued', 'held', 'scheduled', 'failed'].includes(st) ? el('button', { class: 'btn small quiet danger push', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.') }) : null,
+      withdrawBtn(j, 'socMsg'),
     ]);
     const targets = Object.entries(pub.targets).map(([p, t]) => {
       const s = pub.stats[p] || {};
       return el('div', { class: 'ptarget' }, [
         el('div', { class: 'item-head' }, [
           el('b', { text: `${pInfo(p).name}` }),
-          el('span', { class: `pill ${t.status === 'done' ? 'done' : ['failed', 'error', 'waiting_account'].includes(t.status) ? 'error' : t.status === 'uploading' ? 'running' : 'queued'}`, text: TARGET_LABEL[t.status] || t.status }),
+          el('span', { class: `pill ${t.status === 'done' ? 'done' : ['failed', 'error', 'waiting_account'].includes(t.status) ? 'error' : t.status === 'uploading' ? 'running' : t.status === 'withdrawn' ? 'cancelled' : 'queued'}`, text: t.status === 'done' && t.draft ? 'terkirim ke draf' : TARGET_LABEL[t.status] || t.status }),
           t.url ? el('a', { class: 'btn small ghost', href: t.url, target: '_blank', rel: 'noopener noreferrer', text: 'Buka postingan' }) : null,
         ]),
+        t.status === 'done' && t.draft ? el('div', { class: 'muted small', text: `Video ada di kotak masuk aplikasi ${pInfo(p).name}. Tayangkan dari sana; caption tidak ikut terkirim, salin dari bagian Caption di bawah.` }) : null,
+        t.status === 'done' && !t.draft && t.noStats && !t.url ? el('div', { class: 'muted small', text: 'Tayang sebagai privat, jadi belum ada tautan dan statistik.' }) : null,
+        t.status === 'withdrawn' ? el('div', { class: 'muted small', text: `Ditarik ${fmtTime(t.withdrawnAt || 0)}.${t.withdrawnManual ? ` Hanya ditandai di sini; hapus videonya sendiri di aplikasi ${pInfo(p).name}.` : ' Postingan sudah dihapus dari kanal.'} Tidak diunggah otomatis lagi.` }) : null,
+        t.status === 'withdrawn' && Object.keys(pub.meta || {}).length ? el('div', { class: 'row' }, [republishBtn(j, [p], 'socMsg', `Unggah ulang ke ${pInfo(p).name}`)]) : null,
         t.status === 'uploading' ? el('div', { class: 'bar' }, [el('div', { class: 'fill', style: `width:${Math.round((t.progress || 0) * 100)}%` })]) : null,
         t.error ? el('div', { class: 'small error', text: t.error }) : null,
         t.thumbnail && t.thumbnail.status === 'set' ? el('div', { class: 'muted small', text: 'Thumbnail kustom terpasang.' }) : null,
         t.thumbnail && t.thumbnail.status === 'failed' ? el('div', { class: 'muted small', text: `Video tayang, tetapi thumbnail kustom belum terpasang: ${t.thumbnail.error}` }) : null,
         t.status === 'error' && t.nextTryAt ? el('div', { class: 'muted small', text: `Percobaan ${t.attempts} gagal; dicoba lagi ${fmtTime(t.nextTryAt)}.` }) : null,
-        t.status === 'done' ? el('div', { class: 'facts' }, [el('span', {}, [el('b', { text: fmtViews(s.views) }), ' views']), el('span', {}, [el('b', { text: fmtViews(s.likes) }), ' suka']), el('span', {}, [el('b', { text: fmtViews(s.comments) }), ' komentar']), el('span', { text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' })]) : null,
-        t.status === 'done' ? sparkline(s.history) : null,
+        t.status === 'done' && !t.noStats ? el('div', { class: 'facts' }, [el('span', {}, [el('b', { text: fmtViews(s.views) }), ' views']), el('span', {}, [el('b', { text: fmtViews(s.likes) }), ' suka']), el('span', {}, [el('b', { text: fmtViews(s.comments) }), ' komentar']), el('span', { text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' })]) : null,
+        t.status === 'done' && !t.noStats ? sparkline(s.history) : null,
       ]);
     });
     // Edit caption (sebelum upload dimulai)
@@ -1471,7 +1563,10 @@
       }
       const cap = el('textarea', { rows: '5', maxlength: '2200' });
       cap.value = m.caption || '';
-      const form = el('form', { class: 'form' }, [cap, editable ? el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'submit', text: 'Simpan caption' })]) : null]);
+      const copyBtn = p === 'tiktok' && navigator.clipboard
+        ? el('button', { class: 'btn small', type: 'button', text: 'Salin caption', onclick: (e) => navigator.clipboard.writeText(cap.value).then(() => (e.target.textContent = 'Tersalin'), () => {}) })
+        : null;
+      const form = el('form', { class: 'form' }, [cap, el('div', { class: 'row end' }, [copyBtn, editable ? el('button', { class: 'btn small primary', type: 'submit', text: 'Simpan caption' }) : null])]);
       form.onsubmit = (e) => (e.preventDefault(), pubAction(j, 'meta', { platform: p, caption: cap.value }, 'Caption disimpan.'));
       return el('details', { class: 'metabox' }, [el('summary', { text: `Caption ${pInfo(p).name}` }), form]);
     });
@@ -1539,7 +1634,7 @@
 
   // Status setup aplikasi (dipakai bersama SEMUA divisi). Rahasia tidak pernah dikirim ke browser.
   function socialSetup() {
-    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {}, policy: {} };
+    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {}, tiktok: {}, policy: {} };
   }
   function socialReady(platform) {
     if (!S.social) return false;
@@ -1565,6 +1660,13 @@
       el('b', { text: st.t }),
       el('div', { class: 'small', text: st.d }),
       st.copy ? copyNode || copyRow(() => redirectFor(id)) : null,
+      ...(st.texts || []).map(([label, text]) => el('div', { style: 'margin-top:8px' }, [
+        el('div', { class: 'small muted', text: label }),
+        el('div', { class: 'row', style: 'align-items:flex-start;gap:8px' }, [
+          el('div', { class: 'small', style: 'flex:1;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px', text }),
+          el('button', { type: 'button', class: 'btn small', style: 'flex:0 0 auto', text: 'Salin', onclick: (e) => { if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => (e.target.textContent = 'Tersalin'), () => {}); } }),
+        ]),
+      ])),
       st.link ? el('a', { href: st.link, target: '_blank', rel: 'noopener', class: 'small', text: `${st.lt || 'Buka'}` }) : null,
     ])));
   }
@@ -1587,6 +1689,7 @@
     if (!g) return;
     const body = guideBody(id);
     if (id === 'youtube' && S.social && !S.social.mock) body.append(el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary', text: 'Lanjut: isi Client ID', onclick: openYoutubeSetup })]));
+    if (id === 'tiktok' && S.social && !S.social.mock) body.append(el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary', text: 'Lanjut: isi Client key', onclick: openTiktokSetup })]));
     openDialog(`Panduan setup ${g.name}`, body);
   }
 
@@ -1704,6 +1807,98 @@
       return false;
     }
   }
+  // Modal setup TikTok: alamat kantor + Client key/secret dari TikTok for Developers. Cukup sekali untuk semua divisi.
+  function openTiktokSetup() {
+    const st = socialSetup();
+    const urlEnv = st.publicUrl.source === 'env';
+    const ttEnv = st.tiktok.source === 'env';
+    const hasTt = st.tiktok.configured;
+    const urlIn = el('input', { type: 'url', value: st.publicUrl.value || '', placeholder: 'https://kantor.domainmu.com', readonly: urlEnv ? 'readonly' : null, autocomplete: 'off', spellcheck: 'false' });
+    const keyIn = el('input', { type: 'password', autocomplete: 'off', spellcheck: 'false', placeholder: hasTt ? 'Tersimpan. Isi untuk mengganti.' : 'Client key', disabled: ttEnv ? 'disabled' : null });
+    const secIn = el('input', { type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: hasTt ? 'Tersimpan. Isi untuk mengganti.' : 'Client secret', disabled: ttEnv ? 'disabled' : null });
+    const msg = el('p', { class: 'muted small', role: 'status' });
+    const redirectCode = el('code', { style: 'flex:1' });
+    const redirectOf = () => `${(urlIn.value || '').trim().replace(/\/+$/, '') || location.origin}/api/oauth/tiktok/callback`;
+    const syncRedirect = () => (redirectCode.textContent = redirectOf());
+    urlIn.addEventListener('input', syncRedirect);
+    syncRedirect();
+    const save = el('button', { type: 'submit', class: 'btn primary', text: 'Simpan' });
+    const form = el('form', { class: 'form setup-form', onsubmit: async (e) => {
+      e.preventDefault();
+      msg.className = 'muted small';
+      const key = keyIn.value.trim();
+      const sec = secIn.value.trim();
+      const fail = (m) => {
+        msg.className = 'error';
+        msg.textContent = m;
+      };
+      if (!ttEnv && (key || sec) && !(key && sec)) return fail('Isi Client key dan Client secret sekaligus.');
+      if (!ttEnv && !hasTt && !key) return fail('Client key dan Client secret wajib diisi.');
+      if (!urlEnv && !st.publicUrl.value && !urlIn.value.trim()) return fail('Alamat kantor wajib diisi. TikTok memakainya untuk alamat kembali setelah login.');
+      save.disabled = true;
+      msg.textContent = 'Menyimpan.';
+      try {
+        let r = null;
+        if (!urlEnv && urlIn.value.trim() !== (st.publicUrl.value || '')) r = await api('/api/social/setup/public-url', { method: 'PUT', body: { url: urlIn.value } });
+        if (!ttEnv && key) r = await api('/api/social/setup/tiktok', { method: 'PUT', body: { clientKey: key, clientSecret: sec } });
+        keyIn.value = '';
+        secIn.value = '';
+        if (r) S.social = r;
+        closeDialog();
+        renderSocial();
+        $('extMsg').textContent = 'Setup TikTok tersimpan. Manajer Sosmed tiap divisi tinggal menghubungkan akun TikTok-nya.';
+      } catch (err) {
+        fail(err.message);
+      } finally {
+        save.disabled = false;
+      }
+    } }, [
+      el('div', { class: 'muted small', text: 'Kantor ini memakai aplikasi TikTok milikmu sendiri, jadi review dan audit TikTok juga milikmu. Cukup sekali untuk semua divisi. Setelah tersimpan, tiap divisi menghubungkan akun TikTok-nya sendiri.' }),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '1. Alamat kantor ini' }),
+        el('label', {}, [el('span', { class: 'muted small', text: urlEnv ? 'Diatur dari .env (PUBLIC_URL).' : 'Alamat yang kamu pakai untuk membuka kantor. TikTok hanya menerima https, tidak termasuk localhost.' }), urlIn]),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '2. Buat app di TikTok for Developers' }),
+        el('div', { class: 'small', text: 'Redirect URI yang harus didaftarkan di Login Kit:' }),
+        copyRow(redirectOf, redirectCode),
+        el('details', { class: 'guide-toggle', open: hasTt ? null : 'open' }, [el('summary', { text: 'Panduan langkah demi langkah' }), guideSteps('tiktok', el('div', { class: 'muted small', text: 'Pakai redirect URI di atas.' }))]),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '3. Tempel Client key dan secret' }),
+        ttEnv ? el('div', { class: 'muted small', text: 'Diatur dari .env (TIKTOK_CLIENT_KEY dan TIKTOK_CLIENT_SECRET).' }) : null,
+        el('label', {}, [el('span', { text: 'Client key' }), keyIn]),
+        el('label', {}, [el('span', { text: 'Client secret' }), secIn]),
+        el('div', { class: 'muted small', text: 'Disimpan terenkripsi di server dan tidak pernah ditampilkan lagi. Client lama tetap dipakai sampai client baru berhasil disimpan. Mengganti client membuat akun yang sudah terhubung perlu dihubungkan ulang.' }),
+      ]),
+      msg,
+      el('div', { class: 'row end' }, [
+        canResetTiktok() ? el('button', { type: 'button', class: 'btn quiet danger', text: 'Reset setup', onclick: async () => {
+          if (await resetTiktokSetup((m) => { msg.className = 'error'; msg.textContent = m; })) closeDialog();
+        } }) : null,
+        save,
+      ]),
+    ]);
+    openDialog('Setup TikTok', form);
+  }
+  function canResetTiktok() {
+    const tt = socialSetup().tiktok || {};
+    if (tt.source === 'env') return false;
+    return tt.source === 'app' || S.divisions.some((d) => d.social && d.social.accounts && d.social.accounts.tiktok && d.social.accounts.tiktok.connected);
+  }
+  async function resetTiktokSetup(showError) {
+    if (!confirm('Reset setup TikTok?\n\nSemua akun TikTok divisi diputus (akses dicabut di TikTok dan statistiknya dihapus), lalu Client key dan secret dihapus. Alamat kantor dan tautan kebijakan tetap. Setelah itu setup bisa diulang dari awal.')) return false;
+    try {
+      const r = await api('/api/social/setup/tiktok/reset', { method: 'POST' });
+      S.social = r;
+      renderSocial();
+      $('extMsg').textContent = `Setup TikTok direset${r.disconnected ? `, ${r.disconnected} akun divisi diputus` : ''}. Setup bisa dimulai lagi kapan saja.`;
+      return true;
+    } catch (err) {
+      showError(err.message);
+      return false;
+    }
+  }
   // Syarat YouTube API: pengguna menyetujui Ketentuan YouTube dan kebijakan privasi sebelum menghubungkan.
   function consentNote() {
     const pol = socialSetup().policy || {};
@@ -1731,12 +1926,14 @@
       const note = !p.available
         ? `Fase ${p.phase}. Persiapan aplikasinya diurus Manager Hubungan Eksternal di Ruang CEO.`
         : a.connected
-          ? `Sejak ${fmtTime(a.connectedAt)} · upload hari ini: ${quota}${p.id === 'youtube' ? ' (zona waktu Pasifik; batas mengikuti kuota proyek Google Cloud)' : ''}${exp ? ` · token akses s.d. ${fmtTime(exp)} (diperbarui otomatis)` : ''}`
+          ? `Sejak ${fmtTime(a.connectedAt)} · upload hari ini: ${quota}${p.id === 'youtube' ? ' (zona waktu Pasifik; batas mengikuti kuota proyek Google Cloud)' : p.id === 'tiktok' ? ' (hari UTC; batas harian ditentukan TikTok)' : ''}${exp ? ` · token akses s.d. ${fmtTime(exp)} (diperbarui otomatis)` : ''}`
           : !socialReady(p.id)
             ? `Aplikasi ${p.name} kantor belum disetup. Manager Hubungan Eksternal di Ruang CEO perlu menyiapkannya sekali (berlaku untuk semua divisi), baru akun divisi ini bisa dihubungkan.`
             : p.id === 'youtube'
               ? 'Klik Hubungkan lalu login ke akun Google pemilik kanal. Jika satu akun punya beberapa kanal, Google akan menanyakan kanal mana yang dipakai.'
-              : '';
+              : p.id === 'tiktok'
+                ? 'Klik Hubungkan lalu login ke akun TikTok milik divisi ini dan setujui izin yang diminta (profil dasar, posting, kirim ke draf, daftar video).'
+                : '';
       lines.push(el('div', { class: 'acc-status' }, [el('span', { class: state[1] === 'ok' ? '' : 'muted', text: state[0] })]));
       if (a.error) lines.push(el('div', { class: 'small error', text: a.error }));
       if (note && p.available && !socialReady(p.id)) lines.push(el('div', { class: 'small', style: 'color:#fcd34d', text: `${note}` }));
@@ -1773,6 +1970,11 @@
     const targets = social.targets || [];
     const tgtBoxes = platformsInfo().map((p) => el('label', { class: 'check' }, [el('input', { type: 'checkbox', name: 'target', value: p.id, checked: targets.includes(p.id) ? '' : undefined, disabled: p.available ? undefined : '' }), ` ${p.name}${p.available ? '' : ' (segera)'}`]));
     const visSel = el('select', { name: 'vis' }, [['public', 'Publik'], ['unlisted', 'Tidak publik (unlisted)'], ['private', 'Privat']].map(([v, t]) => el('option', { value: v, text: t, selected: ((social.visibility || {}).youtube || 'public') === v ? '' : undefined })));
+    const ttMode = el('select', { name: 'ttmode' }, [['inbox', 'Kirim ke draf'], ['direct', 'Langsung tayang']].map(([v, t]) => el('option', { value: v, text: t, selected: (social.tiktokMode || 'inbox') === v ? '' : undefined })));
+    const ttVis = el('select', { name: 'ttvis' }, [['SELF_ONLY', 'Hanya saya'], ['FOLLOWER_OF_CREATOR', 'Pengikut'], ['MUTUAL_FOLLOW_FRIENDS', 'Teman (saling mengikuti)'], ['PUBLIC_TO_EVERYONE', 'Semua orang']].map(([v, t]) => el('option', { value: v, text: t, selected: ((social.visibility || {}).tiktok || 'SELF_ONLY') === v ? '' : undefined })));
+    const syncTtVis = () => (ttVis.disabled = ttMode.value !== 'direct');
+    ttMode.addEventListener('change', syncTtVis);
+    syncTtVis();
     const kids = el('input', { type: 'checkbox', name: 'kids', checked: social.madeForKids ? '' : undefined });
     const ai = el('input', { type: 'checkbox', name: 'ai', checked: social.aiLabel !== false ? '' : undefined });
     const suffix = el('textarea', { name: 'suffix', rows: '2', maxlength: '1000', placeholder: 'Misal: Ikuti kanal ini untuk fakta seru setiap hari!' });
@@ -1789,6 +1991,11 @@
       el('label', { class: 'check' }, [kids, ' Dibuat untuk anak-anak (made for kids)']),
       el('div', { class: 'muted small', text: 'WAJIB dicentang untuk niche anak (misal dongeng anak). Salah mengisi bisa melanggar aturan YouTube/COPPA.' }),
       el('label', { class: 'check' }, [ai, ' Tandai sebagai konten buatan AI / sintetis']),
+      el('h4', { text: 'Unggahan TikTok' }),
+      el('label', {}, ['Cara posting', ttMode]),
+      el('div', { class: 'muted small', text: 'Kirim ke draf: video masuk kotak masuk aplikasi TikTok dan pemilik akun yang menayangkannya. Caption tidak ikut terkirim (API TikTok tidak menerimanya); salin dari detail video. Langsung tayang: video tayang otomatis dengan caption dari kantor.' }),
+      el('label', {}, ['Privasi saat langsung tayang', ttVis]),
+      el('div', { class: 'muted small', text: 'Sebelum aplikasi TikTok lolos audit, hanya "Hanya saya" yang diterima, dan akun tujuan harus privat. Pilihan yang tidak tersedia untuk akun jatuh ke "Hanya saya".' }),
       el('h4', { text: 'Template caption' }),
       el('label', {}, ['Teks penutup (ditambahkan ke setiap deskripsi/caption)', suffix]),
       el('label', {}, ['Hashtag tetap', tags]),
@@ -1800,7 +2007,8 @@
       saveSocial(d, {
         targets: [...form.querySelectorAll('input[name=target]:checked')].map((x) => x.value),
         tz: f.tz.value.trim(),
-        visibility: { youtube: f.vis.value },
+        visibility: { youtube: f.vis.value, tiktok: f.ttvis.value },
+        tiktokMode: f.ttmode.value,
         madeForKids: f.kids.checked,
         aiLabel: f.ai.checked,
         template: { captionSuffix: f.suffix.value, hashtags: f.tags.value.split(/[\s,]+/).filter(Boolean) },
@@ -1832,17 +2040,20 @@
     const box = $('externalSummary');
     const mock = !!(S.social && S.social.mock);
     const ready = socialReady('youtube');
+    const ttReady = socialReady('tiktok');
     const waitingDivs = S.divisions.filter((d) => { const w = connectionIssue(d); return w && w.kind === 'setup'; }).length;
-    const sig = JSON.stringify([mock, ready, waitingDivs]);
+    const sig = JSON.stringify([mock, ready, ttReady, waitingDivs]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
+    const readyNames = [ready && 'YouTube', ttReady && 'TikTok'].filter(Boolean);
+    const allReady = ready && ttReady;
     box.replaceChildren(
       el('div', { class: 'item', onclick: openExternal }, [
         el('div', { class: 'item-head' }, [
                     el('span', { class: 'item-title', text: 'Manager Hubungan Eksternal' }),
-          el('span', { class: `pill ${mock ? '' : ready ? 'done' : 'error'}`, text: mock ? 'mode simulasi' : ready ? 'YouTube siap' : 'YouTube belum disetup' }),
+          el('span', { class: `pill ${mock ? '' : allReady ? 'done' : readyNames.length ? 'queued' : 'error'}`, text: mock ? 'mode simulasi' : allReady ? 'YouTube dan TikTok siap' : readyNames.length ? `${readyNames[0]} siap` : 'Belum disetup' }),
         ]),
-        el('div', { class: 'item-sub', text: mock ? 'Koneksi tiruan: tidak perlu setup apa pun.' : ready ? 'Koneksi aplikasi siap. Tiap divisi tinggal menghubungkan akunnya lewat Manajer Sosmed.' : `Setup koneksi YouTube sekali di sini (alamat kantor + Client ID Google).${waitingDivs ? ` ${waitingDivs} divisi sedang menunggu.` : ''}` }),
+        el('div', { class: 'item-sub', text: mock ? 'Koneksi tiruan: tidak perlu setup apa pun.' : allReady ? 'Koneksi aplikasi siap. Tiap divisi tinggal menghubungkan akunnya lewat Manajer Sosmed.' : `Setup koneksi sekali di sini: alamat kantor, lalu Client ID Google (YouTube) dan Client key TikTok.${waitingDivs ? ` ${waitingDivs} divisi sedang menunggu.` : ''}` }),
       ]),
     );
   }
@@ -1894,6 +2105,15 @@
       if (mock) return extCard(`${p.name}`, true, 'Siap (simulasi)', ['Mode simulasi memakai koneksi tiruan.'], []);
       const ready = socialReady(p.id);
       const cfg = st[p.id] || {};
+      if (p.id === 'tiktok') {
+        return extCard(p.name, ready, ready ? 'Siap dipakai semua divisi' : cfg.configured ? 'Client tersimpan, tapi alamat kantor belum diisi' : 'Belum disetup', [
+          cfg.configured ? `Aplikasi TikTok milik kantor ini, ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client key dan Client secret dari app TikTok for Developers milikmu sendiri (sekali saja). Review dan audit TikTok memakan waktu, jadi mulai lebih awal.',
+        ], [
+          el('button', { type: 'button', class: `btn small ${ready ? 'ghost' : 'primary'}`, text: ready ? 'Ubah setup' : 'Mulai setup TikTok', onclick: openTiktokSetup }),
+          guideBtn,
+          canResetTiktok() ? el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Reset setup', onclick: () => resetTiktokSetup((m) => ($('extMsg').textContent = `Gagal reset: ${m}`)) }) : null,
+        ]);
+      }
       if (p.id !== 'youtube') return extCard(`${p.name}`, ready, ready ? 'Siap' : 'Belum disetup', [], [guideBtn]);
       return extCard(`${p.name}`, ready, ready ? 'Siap dipakai semua divisi' : cfg.configured ? 'Client tersimpan, tapi fondasi belum lengkap' : 'Belum disetup', [
         cfg.configured ? `Client Google milik kantor ini, ${src(cfg.source)}${cfg.savedAt ? ` · disimpan ${fmtTime(cfg.savedAt)}` : ''}` : 'Perlu Client ID & Client secret dari proyek Google Cloud milikmu sendiri (±10 menit, sekali saja).',
@@ -2175,7 +2395,7 @@
             ]);
           }),
         ]
-      : [el('div', { class: 'muted small', text: pub && ['queued', 'held', 'scheduled', 'uploading'].includes(pub.status) ? 'Belum tayang. Statistik muncul setelah video tayang di kanal.' : 'Video ini belum tayang di kanal mana pun.' })];
+      : [el('div', { class: 'muted small', text: pub && ['queued', 'held', 'scheduled', 'uploading'].includes(pub.status) ? 'Belum tayang. Statistik muncul setelah video tayang di kanal.' : pub && pub.status === 'withdrawn' ? 'Video ini sudah ditarik dari penayangan. Statistik berhenti diambil.' : 'Video ini belum tayang di kanal mana pun.' })];
 
     // --- publikasi ---
     const st = pub && pub.status;
@@ -2200,6 +2420,9 @@
     if (pub && (['failed', 'partial'].includes(st) || Object.values(pub.targets).some((t) => ['failed', 'waiting_account'].includes(t.status)))) pubBtns.push(el('button', { class: 'btn small', text: 'Coba ulang', onclick: () => pubAction(j, 'retry', {}, 'Dicoba ulang.', pubMsg) }));
     if (pub) pubBtns.push(el('button', { class: 'btn small ghost', text: 'Caption di meja Sosmed', onclick: () => openSocial(d.id, { jobId: j.id }) }));
     if (['queued', 'held', 'scheduled', 'failed'].includes(st)) pubBtns.push(el('button', { class: 'btn small quiet danger push', text: 'Batalkan', onclick: () => confirm('Batalkan publikasi video ini?') && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.', pubMsg) }));
+    if (pub && Object.values(pub.targets).some((t) => t.status === 'withdrawn') && Object.keys(pub.meta || {}).length) pubBtns.push(republishBtn(j, null, pubMsg, 'Unggah ulang'));
+    const wd = withdrawBtn(j, pubMsg);
+    if (wd) pubBtns.push(wd);
     const pending = pub ? Object.entries(pub.targets).filter(([, t]) => t.status !== 'done') : [];
     const publication = [
       kv([

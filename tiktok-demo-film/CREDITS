@@ -1,0 +1,7 @@
+Kantor Digital to TikTok, animated walkthrough
+- Picture: HTML/CSS/SVG drawn in code, rendered with the Lemo-Opuscar tools (core/render).
+- Mascot Kanto: original pixel character drawn in code.
+- Fonts: system UI font of the rendering machine (no font files shipped).
+- Music and sound: synthesized with numpy (mix.py); no samples, no third-party audio.
+- The TikTok authorization page and phone inbox are neutral redraws without logos; they are not TikTok screens.
+- UI labels are those of the real Kantor Digital app. All names and numbers are sample data.
