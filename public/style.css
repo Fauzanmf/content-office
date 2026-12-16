@@ -318,6 +318,11 @@ canvas.chart { width: 100%; height: 80px; border-radius: 8px; border: 1px solid 
 .check { display: inline-flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; min-height: 32px; text-align: left; font-size: 13px; cursor: pointer; }
 .check input[type="checkbox"], .check input[type="radio"] { flex: 0 0 auto; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .check input[type="checkbox"]:focus-visible, .check input[type="radio"]:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+.dialog-body .form h4 { margin: 6px 0 0; }
+.srow .open { align-self: flex-start; }
+.srow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.srow .check { align-items: flex-start; }
+.srow select, .srow input[type="text"] { width: 100%; }
 .wlist { display: flex; flex-direction: column; gap: 2px; }
 .wlist .check { flex-direction: row; align-items: flex-start; gap: 8px; min-height: 32px; padding: 6px 0; color: var(--text); }
 .wlist .check input { margin-top: 1px; }

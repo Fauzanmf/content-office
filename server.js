@@ -175,7 +175,7 @@ function socialInfo() {
     secrets: secrets.available,
     publicUrl: cfg.publicUrl || null,
     setup: appSetup.info(),
-    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured), canWithdraw: !!(adapters[p.id] && typeof adapters[p.id].remove === 'function') })),
+    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured), canWithdraw: !!(adapters[p.id] && typeof adapters[p.id].remove === 'function'), canSync: !!(adapters[p.id] && typeof adapters[p.id].listPosts === 'function') })),
     uploading: [...publisher.active],
   };
 }
@@ -470,6 +470,15 @@ async function handle(req, res) {
       const b = await readJson(req);
       if (!PLATFORM_IDS.includes(b.platform)) return send(res, 400, { error: 'Platform tidak dikenal' });
       const r = publisher.extend(ex[1], { platform: b.platform, jobIds: Array.isArray(b.jobIds) ? b.jobIds.map(String) : [], mode: b.mode === 'now' ? 'now' : 'queue', queueId: String(b.queueId || '') });
+      return send(res, 200, { results: r.results, jobs: r.jobs.map((j) => publicJob(j)) });
+    }
+    // Tandai video yang sudah tayang di kanal (tidak ada yang diunggah)
+    const sy = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/([a-z]+)\/(scan|link)$/);
+    if (sy && req.method === 'POST') {
+      if (!PLATFORM_IDS.includes(sy[2])) return send(res, 400, { error: 'Platform tidak dikenal' });
+      if (sy[3] === 'scan') return send(res, 200, await publisher.scanChannel(sy[1], sy[2]));
+      const b = await readJson(req);
+      const r = await publisher.linkPosts(sy[1], { platform: sy[2], links: Array.isArray(b.links) ? b.links.map((l) => ({ jobId: String((l && l.jobId) || ''), post: String((l && l.post) || '').slice(0, 300) })) : [] });
       return send(res, 200, { results: r.results, jobs: r.jobs.map((j) => publicJob(j)) });
     }
     const qd = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/queues(?:\/([a-f0-9]+))?$/);
