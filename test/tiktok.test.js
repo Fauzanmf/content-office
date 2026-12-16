@@ -265,3 +265,19 @@ test('validate: berkas, caption, dan mode', () => {
   assert.ok(adapter.validate({}, direct, file, { caption: 'a'.repeat(2201) }).some((m) => /2\.200/.test(m)));
   assert.ok(adapter.validate({}, direct, path.join(os.tmpdir(), 'tidak-ada.mp4'), { caption: 'x' }).some((m) => /tidak ditemukan/.test(m)));
 });
+
+test('listPosts: menelusuri kursor, ID 19 digit utuh, dan getPosts memakai video/query', async () => {
+  const BIG_ID = '7301234567890123456';
+  const { adapter, calls } = adapterWith([
+    ['video/list/', (c) => (bodyOf(c).cursor ? ok({ videos: [{ id: '2', title: 'B' }], cursor: 5, has_more: false }) : new Response(`{"data":{"videos":[{"id":${BIG_ID},"video_description":"Bulan Besar #sains","duration":30,"create_time":1765000000,"share_url":"https://www.tiktok.com/@a/video/1","view_count":7}],"cursor":1765000000000,"has_more":true},"error":{"code":"ok"}}`))],
+    ['video/query/', () => ok({ videos: [{ id: BIG_ID, video_description: 'Bulan Besar' }] })],
+  ]);
+  const r = await adapter.listPosts({ tokens });
+  assert.deepEqual(r.posts.map((p) => p.id), [BIG_ID, '2']);
+  assert.equal(r.truncated, false);
+  assert.equal(r.posts[0].title, 'Bulan Besar');
+  assert.equal(r.posts[0].publishedAt, 1765000000000);
+  assert.equal(r.posts[0].views, 7);
+  assert.equal(bodyOf(calls[0]).max_count, 20);
+  assert.deepEqual((await adapter.getPosts({ tokens, ids: [BIG_ID] })).map((p) => p.id), [BIG_ID]);
+});

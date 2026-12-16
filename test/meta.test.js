@@ -270,3 +270,39 @@ test('Publisher: pilihan Halaman disimpan tanpa token di state, lalu dipakai set
   assert.throws(() => pub.choosePage(div.id, 'facebook', '2'), /Hubungkan ulang/);
   pub.stop();
 });
+
+test('listPosts Facebook: halaman berikutnya, caption jadi judul, tautan lengkap', async () => {
+  const { adapter, calls } = make('facebook', [
+    [/video_reels.*after=K2/, { data: [{ id: '22', description: '', created_time: '2026-12-02T00:00:00+0000' }] }],
+    [/video_reels/, { data: [{ id: '11', description: 'Bulan Besar #sains\n\nisi', created_time: '2026-12-01T00:00:00+0000', length: 30.5, permalink_url: '/reel/11/' }], paging: { next: 'x', cursors: { after: 'K2' } } }],
+  ]);
+  const r = await adapter.listPosts({ tokens: { accessToken: 't', pageId: 'P1' } });
+  assert.equal(r.truncated, false);
+  assert.deepEqual(r.posts[0], { id: '11', title: 'Bulan Besar', text: 'Bulan Besar #sains\n\nisi', url: 'https://www.facebook.com/reel/11/', publishedAt: Date.UTC(2026, 11, 1), duration: 30.5, channelId: 'P1' });
+  assert.equal(r.posts[1].duration, null);
+  assert.equal(r.posts[1].url, 'https://www.facebook.com/reel/22');
+  assert.ok(calls.every((c) => c.method === 'GET' && c.url.includes('/P1/video_reels') && !c.url.includes('access_token')), 'hanya membaca, token lewat header');
+});
+
+test('listPosts Facebook: field tambahan ditolak, diulang dengan field dasar; token mati tidak diulang', async () => {
+  const { adapter } = make('facebook', [
+    [/permalink_url/, () => json({ error: { code: 100, message: 'field tidak ada' } }, 400)],
+    [/video_reels/, { data: [{ id: '11', description: 'A', updated_time: '2026-12-01T00:00:00+0000' }] }],
+  ]);
+  const r = await adapter.listPosts({ tokens: { accessToken: 't', pageId: 'P1' } });
+  assert.equal(r.posts[0].publishedAt, Date.UTC(2026, 11, 1));
+  const dead = make('facebook', [[/video_reels/, () => json({ error: { code: 190 } }, 400)]]);
+  await assert.rejects(dead.adapter.listPosts({ tokens: { accessToken: 't', pageId: 'P1' } }), (e) => e.tokenDead === true);
+  assert.equal(dead.calls.length, 1);
+});
+
+test('listPosts dan getPosts Instagram: hanya Reels, shortcode dikenali', async () => {
+  const { adapter } = make('instagram', [[/IG1\/media/, { data: [
+    { id: '1', caption: 'Foto', media_type: 'IMAGE', media_product_type: 'FEED', shortcode: 'FOTO1' },
+    { id: '2', caption: 'Bulan Besar', media_type: 'VIDEO', media_product_type: 'REELS', shortcode: 'DAbc12', permalink: 'https://www.instagram.com/reel/DAbc12/', timestamp: '2026-12-01T00:00:00+0000' },
+  ] }]]);
+  const tokens = { accessToken: 't', pageId: 'P1', igUserId: 'IG1' };
+  assert.deepEqual((await adapter.listPosts({ tokens })).posts.map((p) => [p.id, p.duration, p.channelId]), [['2', null, 'IG1']]);
+  assert.deepEqual((await adapter.getPosts({ tokens, ids: ['DAbc12'] })).map((p) => p.id), ['2']);
+  assert.deepEqual(await adapter.getPosts({ tokens, ids: ['FOTO1', '99'] }), []);
+});

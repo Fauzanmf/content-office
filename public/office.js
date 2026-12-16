@@ -92,6 +92,12 @@
     for (const j of jobs) for (const [p, s] of Object.entries((j.publish && j.publish.stats) || {})) out[p] = (out[p] || 0) + (s.views || 0);
     return out;
   };
+  // Gambar video YouTube dari ID postingannya. ID contoh di mode simulasi tidak punya gambar.
+  const youtubeThumb = (j) => {
+    const t = j.publish && j.publish.targets && j.publish.targets.youtube;
+    return t && t.status === 'done' && /^[\w-]{11}$/.test(t.postId || '') && !t.postId.startsWith('simulasi-') ? `https://i.ytimg.com/vi/${t.postId}/mqdefault.jpg` : null;
+  };
+  window.youtubeThumb = youtubeThumb;
   const fmtViews = (n) => new Intl.NumberFormat('id-ID', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
   const stationAt = (si) => (si === SOCIAL_IDX ? SOCIAL : STATIONS[si]);
   const INBOX = { hand: { x: 8.1, y: 6.3 }, drop: { x: 8.95, y: 6.95, z: 18 } };
@@ -1530,13 +1536,15 @@
 
     _thumb(job) {
       const f = (job.files || []).find((x) => x.name === 'thumbnail.jpg');
-      if (!f) return null;
-      const key = `${job.id}:${Math.round(f.mtime)}`;
+      const src = f ? `/api/jobs/${job.id}/files/thumbnail.jpg?v=${Math.round(f.mtime)}` : youtubeThumb(job);
+      if (!src) return null;
+      const key = `${job.id}:${src}`;
       let img = this.thumbs.get(job.id);
       if (!img || img.key !== key) {
         img = new Image();
         img.key = key;
-        img.src = `/api/jobs/${job.id}/files/thumbnail.jpg?v=${Math.round(f.mtime)}`;
+        img.referrerPolicy = 'no-referrer';
+        img.src = src;
         this.thumbs.set(job.id, img);
       }
       return img.complete && img.naturalWidth ? img : null;
@@ -1548,7 +1556,7 @@
       const co = (this.settings && this.settings.company) || { name: 'Kantor Digital', tagline: '', color: '#22d3ee' };
       const col = /^#[0-9a-f]{6}$/i.test(co.color || '') ? co.color : '#22d3ee';
       const t = this.t;
-      const done = this.jobs.filter((j) => j.status === 'done').length;
+      const done = this.jobs.filter((j) => j.status === 'done' && !j.external).length;
       const running = this.jobs.filter((j) => j.status === 'running').length;
       // Latar layar
       const bg = g.createLinearGradient(0, 0, 0, H);
@@ -2289,7 +2297,7 @@
       const failed = jobs.filter((j) => j.status === 'error').length;
       overlays.push({
         prio: 1,
-        draw: () => this._roomLabel(ls.x, ls.y, room, `⚙️ ${running} jalan · ⏳ ${queued} antre · ✔ ${doneJobs.length} selesai${failed ? ` · ❗${failed}` : ''}`),
+        draw: () => this._roomLabel(ls.x, ls.y, room, `⚙️ ${running} jalan · ⏳ ${queued} antre · ✔ ${doneJobs.filter((j) => !j.external).length} selesai${failed ? ` · ❗${failed}` : ''}`),
       });
       if (this.cam.zoom > 0.75) {
         for (const st of [...STATIONS, SOCIAL]) {

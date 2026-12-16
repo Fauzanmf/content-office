@@ -297,3 +297,243 @@ test('linkPosts: tanpa pilihan ditolak', async () => {
   await t.connect();
   await assert.rejects(t.pub.linkPosts(t.div.id, { platform: 'youtube', links: [] }), /Pilih video/);
 });
+
+// ---------- banyak sosmed ----------
+const { captionTitle } = require('../lib/sync');
+const { Orchestrator } = require('../lib/orchestrator');
+
+test('parsePostUrl: Facebook, Instagram, dan TikTok', () => {
+  assert.equal(parsePostUrl('facebook', 'https://www.facebook.com/reel/1234567890123'), '1234567890123');
+  assert.equal(parsePostUrl('facebook', 'https://facebook.com/halaman/videos/1234567890123/'), '1234567890123');
+  assert.equal(parsePostUrl('facebook', 'https://facebook.com/halaman/videos/judul-video/1234567890123/'), '1234567890123');
+  assert.equal(parsePostUrl('facebook', 'm.facebook.com/watch/?v=1234567890123'), '1234567890123');
+  assert.equal(parsePostUrl('facebook', 'https://www.facebook.com/share/r/AbCd123/'), null, 'tautan bagikan tidak memuat ID');
+  assert.equal(parsePostUrl('facebook', 'https://fb.watch/abc/'), null);
+  assert.equal(parsePostUrl('instagram', 'https://www.instagram.com/akun/reel/DAbc_12-x/?igsh=1'), 'DAbc_12-x');
+  assert.equal(parsePostUrl('instagram', 'https://www.instagram.com/akun/'), null);
+  assert.equal(parsePostUrl('tiktok', 'https://www.tiktok.com/@akun/video/7301234567890123456?lang=id'), '7301234567890123456');
+  assert.equal(parsePostUrl('tiktok', 'https://vm.tiktok.com/ZM123/'), null);
+  assert.equal(parsePostUrl('facebook', `https://www.youtube.com/watch?v=${ID1}`), null, 'platform tertukar');
+  assert.equal(parsePostUrl('lainnya', '1234567890123'), null);
+});
+
+test('judul YouTube dicocokkan dengan caption yang diawali judul itu', () => {
+  const job = { id: 'a', titles: ['Bulan Sebesar Bumi'], duration: 50 };
+  const run = (o) => matchPosts([job], [{ id: 'f', duration: 50, ...o }])[0].status;
+  assert.equal(captionTitle('\n  Bulan Sebesar Bumi! #shorts #sains\n\nlanjutan'), 'Bulan Sebesar Bumi!');
+  assert.equal(captionTitle('#sains'), '#sains');
+  assert.equal(run({ title: 'Bulan Sebesar Bumi #shorts' }), 'match', 'tagar diabaikan');
+  assert.equal(run({ title: 'Bulan sebesar bumi, apa yang akan terjadi pada laut kita nanti?', text: 'Bulan sebesar bumi, apa yang akan terjadi pada laut kita nanti?' }), 'match');
+  assert.equal(run({ title: 'Bulan sebesar bumi', text: 'Bulan sebesar bumi', duration: null }), 'check', 'tanpa durasi tidak pernah otomatis');
+  assert.equal(matchPosts([{ id: 'a', titles: ['Bulan'], duration: 50 }], [{ id: 'f', title: 'Bulan madu di Bali bersama keluarga', text: 'Bulan madu di Bali bersama keluarga', duration: 50 }])[0].status, 'none', 'judul satu kata bukan bukti');
+});
+
+const FB1 = '1000000000001';
+const FB2 = '1000000000002';
+function multi() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kd-multi-'));
+  const store = new Store(dir);
+  const orch = new Orchestrator(store, { dataDir: dir, maxTotalConcurrency: 0, telegramBotToken: 't', telegramChatId: '-1001', archiveEnabled: true, archiveNoTimers: true }, () => assert.fail('Claude tidak boleh dijalankan'));
+  clearInterval(orch._tick);
+  clearInterval(orch._flush);
+  const archived = [];
+  orch.archiver.enqueue = (j) => archived.push(j.id);
+  const secrets = new Secrets(path.join(dir, 'secrets'), crypto.randomBytes(32));
+  const channel = { youtube: [], facebook: [] };
+  const stats = {};
+  const adapters = {};
+  let uploads = 0;
+  for (const p of ['youtube', 'facebook']) {
+    const a = createMockAdapter({ id: p }, { speed: 200, failRate: 0 });
+    a.publish = async () => (uploads++, assert.fail('tidak boleh mengunggah'));
+    a.listPosts = async () => ({ posts: channel[p], truncated: false });
+    a.getPosts = async ({ ids }) => channel[p].filter((x) => ids.includes(x.id));
+    a.fetchStats = async ({ postIds }) => Object.fromEntries(postIds.filter((id) => stats[id]).map((id) => [id, { views: stats[id], likes: 1, comments: 0 }]));
+    adapters[p] = a;
+  }
+  const pub = new Publisher({ store, cfg: { mockSocial: true, mockSpeed: 200, maxConcurrentUploads: 0, statsIntervalHours: 6 }, orch, secrets, adapters, autoStart: false });
+  const div = { id: crypto.randomBytes(6).toString('hex'), name: 'Sains', format: '9:16' };
+  ensureSocial(div);
+  div.social.targets = ['youtube', 'facebook'];
+  store.data.divisions.push(div);
+  for (const p of ['youtube', 'facebook']) {
+    secrets.save(div.id, p, { accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3600e3, account: { id: `KANAL-${p}`, name: p } });
+    div.social.accounts[p] = { connected: true, accountId: `KANAL-${p}`, name: p };
+  }
+  const yt = (id, title, o = {}) => ({ id, title, channelId: 'KANAL-youtube', url: `https://www.youtube.com/watch?v=${id}`, publishedAt: 1765000000000, duration: 30, views: 100, likes: 5, comments: 1, ...o });
+  // Seperti Meta: caption, tanpa angka views.
+  const fb = (id, text, o = {}) => ({ id, title: captionTitle(text), text, channelId: 'KANAL-facebook', url: `https://www.facebook.com/reel/${id}`, publishedAt: 1765100000000, duration: 30.2, ...o });
+  const total = () => store.data.jobs.reduce((n, j) => n + Object.values((j.publish && j.publish.stats) || {}).reduce((a, s) => a + s.views, 0), 0);
+  return { dir, store, orch, pub, div, channel, stats, yt, fb, total, archived, uploads: () => uploads };
+}
+
+test('adoptPosts lalu linkPosts: video ditarik dari YouTube ke rak, views Facebook ikut di video yang sama', async () => {
+  const t = multi();
+  t.channel.youtube = [t.yt(ID1, 'Bulan Sebesar Bumi')];
+  t.channel.facebook = [t.fb(FB1, 'Bulan Sebesar Bumi\n\nApa jadinya? #sains')];
+  t.stats[FB1] = 40;
+  const s1 = await t.pub.scanChannel(t.div.id, 'youtube');
+  assert.deepEqual([s1.rows.length, s1.others.map((p) => p.id)], [0, [ID1]], 'rak kosong tetap bisa memindai');
+
+  const a = await t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID1] });
+  const [job] = a.jobs;
+  assert.deepEqual(a.results[ID1], { ok: true, jobId: job.id });
+  assert.equal(job.external, true);
+  assert.equal(job.status, 'done');
+  assert.equal(job.title, 'Bulan Sebesar Bumi');
+  assert.equal(job.createdAt, 1765000000000, 'tanggal tayang asli');
+  assert.equal(job.publish.status, 'published');
+  assert.equal(job.publish.targets.youtube.url, `https://www.youtube.com/watch?v=${ID1}`);
+  assert.equal(t.total(), 100);
+  assert.equal(fs.existsSync(job.dir), false, 'tidak membuat folder kosong');
+
+  const s2 = await t.pub.scanChannel(t.div.id, 'facebook');
+  assert.equal(s2.rows[0].jobId, job.id);
+  assert.equal(s2.rows[0].status, 'match', 'durasi diambil dari kanal pertama');
+  assert.deepEqual(s2.others, []);
+  const l = await t.pub.linkPosts(t.div.id, { platform: 'facebook', links: [{ jobId: job.id, post: s2.rows[0].post.id }] });
+  assert.equal(l.results[job.id].ok, true);
+  await settle();
+  assert.equal(t.store.data.jobs.length, 1, 'tetap satu video');
+  assert.equal(job.publish.stats.facebook.views, 40, 'views Facebook diambil segera setelah ditautkan');
+  assert.equal(t.total(), 140);
+
+  t.stats[ID1] = 250;
+  t.stats[FB1] = 90;
+  await t.pub.statsTick(true);
+  assert.equal(t.total(), 340, 'kedua kanal diperbarui berkala');
+  t.pub.tick();
+  await settle();
+  assert.equal(t.uploads(), 0);
+});
+
+test('urutan terbalik: mulai dari Facebook, lalu YouTube; judul memakai judul YouTube', async () => {
+  const t = multi();
+  t.channel.facebook = [t.fb(FB1, 'Bulan sebesar bumi dan laut kita #sains')];
+  t.channel.youtube = [t.yt(ID1, 'Bulan Sebesar Bumi')];
+  const { jobs: [job] } = await t.pub.adoptPosts(t.div.id, { platform: 'facebook', posts: [`https://www.facebook.com/reel/${FB1}`] });
+  assert.equal(job.title, 'Bulan sebesar bumi dan laut kita');
+  const r = await t.pub.linkPosts(t.div.id, { platform: 'youtube', links: [{ jobId: job.id, post: ID1 }] });
+  assert.equal(r.results[job.id].ok, true, 'pilihan manual diterima walau judulnya tidak sama');
+  assert.equal(job.title, 'Bulan Sebesar Bumi');
+  assert.deepEqual(Object.keys(job.publish.targets).sort(), ['facebook', 'youtube']);
+});
+
+test('dua catatan untuk video yang sama digabung tanpa views ganda, riwayat ikut pindah', async () => {
+  const t = multi();
+  t.channel.youtube = [t.yt(ID1, 'Bulan Sebesar Bumi')];
+  t.channel.facebook = [t.fb(FB1, 'Caption yang sama sekali lain')];
+  t.stats[FB1] = 40;
+  t.stats[ID1] = 100;
+  const a = (await t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID1] })).jobs[0];
+  const b = (await t.pub.adoptPosts(t.div.id, { platform: 'facebook', posts: [FB1] })).jobs[0];
+  await settle();
+  const scan = await t.pub.scanChannel(t.div.id, 'facebook');
+  assert.equal(scan.rows[0].status, 'none');
+  assert.deepEqual(scan.recorded.map((p) => [p.id, p.note]), [[FB1, b.title]], 'bisa dipilih untuk digabung');
+  assert.deepEqual(scan.others, [], 'tidak ditawarkan masuk rak dua kali');
+  const removed = [];
+  t.orch.on('jobDeleted', (id) => removed.push(id));
+  const r = await t.pub.linkPosts(t.div.id, { platform: 'facebook', links: [{ jobId: a.id, post: FB1 }] });
+  assert.equal(r.results[a.id].ok, true);
+  await settle();
+  assert.deepEqual(removed, [b.id]);
+  assert.deepEqual(t.store.data.jobs.map((j) => j.id), [a.id]);
+  assert.equal(t.total(), 140);
+  assert.ok(a.publish.stats.facebook.history.length >= 2, 'riwayat lama tetap ada');
+});
+
+test('penggabungan ditolak bila kedua catatan punya postingan berbeda di kanal yang sama', async () => {
+  const t = multi();
+  t.channel.youtube = [t.yt(ID1, 'Satu'), t.yt(ID2, 'Dua')];
+  t.channel.facebook = [t.fb(FB1, 'Reel dua')];
+  const { jobs: [a, b] } = await t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID1, ID2] });
+  await t.pub.linkPosts(t.div.id, { platform: 'facebook', links: [{ jobId: b.id, post: FB1 }] });
+  const r = await t.pub.linkPosts(t.div.id, { platform: 'facebook', links: [{ jobId: a.id, post: FB1 }] });
+  assert.match(r.results[a.id].error, /berbeda di YouTube/);
+  assert.equal(t.store.data.jobs.length, 2);
+  assert.equal(a.publish.targets.facebook, undefined);
+});
+
+test('file lama kembali: catatan digantikan video aslinya', async () => {
+  const t = multi();
+  t.channel.youtube = [t.yt(ID1, 'Bulan Sebesar Bumi')];
+  const note = (await t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID1] })).jobs[0];
+  const real = { id: 'abc123', divisionId: t.div.id, title: 'Bulan Sebesar Bumi', status: 'done', qc: 'siap', dir: path.join(t.dir, 'jobs', 'x', 'abc'), createdAt: 1, files: [] };
+  t.store.data.jobs.push(real);
+  const s = await t.pub.scanChannel(t.div.id, 'youtube');
+  assert.equal(s.rows[0].post.note, note.title);
+  const r = await t.pub.linkPosts(t.div.id, { platform: 'youtube', links: [{ jobId: real.id, post: ID1 }] });
+  assert.equal(r.results[real.id].ok, true);
+  assert.deepEqual(t.store.data.jobs.map((j) => j.id), [real.id]);
+  assert.equal(t.total(), 100);
+});
+
+test('adoptPosts: kanal lain, sudah tercatat, dan permintaan bersamaan tidak membuat catatan ganda', async () => {
+  const t = multi();
+  t.channel.youtube = [t.yt(ID1, 'Milik sendiri'), t.yt(ID2, 'Milik orang', { channelId: 'LAIN' })];
+  const r = await t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID2, ID3, 'bukan tautan'] });
+  assert.match(r.results[ID2].error, /bukan milik kanal/);
+  assert.match(r.results[ID3].error, /tidak ditemukan/);
+  assert.match(r.results['bukan tautan'].error, /tidak dikenal/);
+  const two = await Promise.all([1, 2].map(() => t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID1] })));
+  assert.deepEqual(two.map((x) => x.results[ID1].ok), [true, false]);
+  assert.equal(t.store.data.jobs.length, 1);
+  await assert.rejects(t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [] }), /Pilih video/);
+});
+
+test('scanChannel: calon "perlu dicek" tetap bisa dimasukkan ke rak, yang cocok tidak ditawarkan', async () => {
+  const t = multi();
+  const titles = ['Hologram Kucing Berputar ke Kiri', 'Hologram Pintu Berputar ke Kiri'];
+  t.channel.youtube = [t.yt(ID1, titles[0]), t.yt(ID2, titles[1]), t.yt(ID3, 'Bulan Sebesar Bumi')];
+  const mk = (id, title) => t.store.data.jobs.push({ id, divisionId: t.div.id, title, status: 'done', qc: 'siap', dir: path.join(t.dir, id), createdAt: 1, files: [] });
+  mk('aa', titles[0]);
+  mk('bb', 'Bulan Sebesar Bumi');
+  t.pub._durationOf = () => 30;
+  const s = await t.pub.scanChannel(t.div.id, 'youtube');
+  assert.equal(s.rows.find((r) => r.jobId === 'bb').status, 'match');
+  assert.deepEqual(s.others.map((p) => [p.id, p.similar]), [[ID1, [titles[0]]], [ID2, [titles[0]]]]);
+});
+
+test('catatan tanpa file tidak diarsipkan, tidak bisa direvisi, diterbitkan, atau diunggah ulang', async () => {
+  const t = multi();
+  t.channel.youtube = [t.yt(ID1, 'Bulan Sebesar Bumi')];
+  const { jobs: [job] } = await t.pub.adoptPosts(t.div.id, { platform: 'youtube', posts: [ID1] });
+  assert.equal(t.orch._shouldArchive(job), false);
+  assert.throws(() => t.orch.archiveJob(job.id), /hanya catatan dari kanal/);
+  assert.throws(() => t.orch.addDirective(job.id, 'script', 'ubah', true), /hanya catatan dari kanal/);
+  assert.equal(job.status, 'done');
+  const e = t.pub.extend(t.div.id, { platform: 'facebook', jobIds: [job.id], mode: 'now' });
+  assert.match(e.results[job.id].error, /hanya catatan dari kanal/);
+  await t.pub.withdraw(job.id, ['youtube']);
+  assert.throws(() => t.pub.republish(job.id), /File video tidak ada/);
+  assert.equal(job.publish.status, 'withdrawn');
+  // Dimuat ulang dari disk: tetap catatan, tetap tidak diarsipkan.
+  t.store.flush();
+  const again = new Store(t.dir).data.jobs[0];
+  assert.equal(again.external, true);
+  assert.equal(again.dir, job.dir);
+  assert.deepEqual(t.archived, []);
+});
+
+test('draf TikTok yang lalu ditayangkan sendiri bisa ditautkan supaya statistiknya terbaca', async () => {
+  const t = multi();
+  t.channel.facebook = [t.fb(FB1, 'Draf')];
+  const job = { id: 'cc', divisionId: t.div.id, title: 'Draf', status: 'done', qc: 'siap', dir: t.dir, createdAt: 1, files: [], publish: { status: 'published', targets: { facebook: { status: 'done', postId: 'publish-id', draft: true, noStats: true } }, stats: {}, meta: {} } };
+  t.store.data.jobs.push(job);
+  const r = await t.pub.linkPosts(t.div.id, { platform: 'facebook', links: [{ jobId: 'cc', post: FB1 }] });
+  assert.equal(r.results.cc.ok, true);
+  assert.equal(job.publish.targets.facebook.postId, FB1);
+  assert.ok(!job.publish.targets.facebook.draft && !job.publish.targets.facebook.noStats);
+});
+
+test('izin baca yang kurang tidak menandai akun rusak; token mati menandainya', async () => {
+  const t = multi();
+  const a = t.pub.adapters.facebook;
+  a.listPosts = async () => { throw Object.assign(new Error('izin kurang'), { status: 403, auth: true }); };
+  await assert.rejects(t.pub.scanChannel(t.div.id, 'facebook'), (e) => e.status === 502 && /izin kurang/.test(e.message));
+  assert.equal(t.div.social.accounts.facebook.error, undefined);
+  a.listPosts = async () => { throw Object.assign(new Error('token mati'), { status: 400, auth: true, tokenDead: true }); };
+  await assert.rejects(t.pub.scanChannel(t.div.id, 'facebook'), /token mati/);
+  assert.match(t.div.social.accounts.facebook.error, /token mati/);
+});

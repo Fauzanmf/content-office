@@ -473,11 +473,16 @@ async function handle(req, res) {
       return send(res, 200, { results: r.results, jobs: r.jobs.map((j) => publicJob(j)) });
     }
     // Tandai video yang sudah tayang di kanal (tidak ada yang diunggah)
-    const sy = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/([a-z]+)\/(scan|link)$/);
+    const sy = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/([a-z]+)\/(scan|link|adopt)$/);
     if (sy && req.method === 'POST') {
       if (!PLATFORM_IDS.includes(sy[2])) return send(res, 400, { error: 'Platform tidak dikenal' });
       if (sy[3] === 'scan') return send(res, 200, await publisher.scanChannel(sy[1], sy[2]));
       const b = await readJson(req);
+      if (sy[3] === 'adopt') {
+        // Video yang hanya ada di kanal dicatat di rak, tanpa file
+        const a = await publisher.adoptPosts(sy[1], { platform: sy[2], posts: Array.isArray(b.posts) ? b.posts.map((x) => String(x || '').slice(0, 300)) : [] });
+        return send(res, 200, { results: a.results, jobs: a.jobs.map((j) => publicJob(j)) });
+      }
       const r = await publisher.linkPosts(sy[1], { platform: sy[2], links: Array.isArray(b.links) ? b.links.map((l) => ({ jobId: String((l && l.jobId) || ''), post: String((l && l.post) || '').slice(0, 300) })) : [] });
       return send(res, 200, { results: r.results, jobs: r.jobs.map((j) => publicJob(j)) });
     }

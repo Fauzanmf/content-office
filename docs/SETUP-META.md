@@ -79,7 +79,7 @@ Izin ditambahkan di **dashboard aplikasi Meta**, bukan di Halaman Facebook-mu.
 | Izin | Kegunaan |
 | --- | --- |
 | `pages_show_list` | Menampilkan daftar Halaman saat menghubungkan (biasanya sudah aktif) |
-| `pages_read_engagement` | Membaca data Halaman dan status video |
+| `pages_read_engagement` | Membaca data Halaman, status video, dan daftar Reels untuk **Cocokkan dengan kanal** |
 | `pages_manage_posts` | Menerbitkan Reels |
 | `pages_manage_engagement` | Memasang sampul dan membaca statistik |
 | `pages_read_user_content` | Memasang sampul |
@@ -101,7 +101,7 @@ Lewati bila hanya memakai Facebook.
 
 | Izin | Kegunaan |
 | --- | --- |
-| `instagram_basic` | Mengenali akun Instagram |
+| `instagram_basic` | Mengenali akun Instagram dan membaca daftar Reels untuk **Cocokkan dengan kanal** |
 | `instagram_content_publish` | Menerbitkan Reels |
 | `instagram_manage_insights` | Membaca views, suka, dan komentar (biasanya perlu ditambah sendiri) |
 | `pages_show_list` | Menemukan Halaman yang terhubung ke Instagram |
@@ -222,6 +222,7 @@ Nilai di `.env` menang atas isian dari aplikasi.
 | kode 190 | Token tidak berlaku (password diganti atau akses dicabut). Hubungkan ulang. |
 | kode 10 atau 200 sampai 299 | Izin kurang. Periksa langkah 2, lalu hubungkan ulang. |
 | Views tetap nol atau tidak muncul | Izin `read_insights` atau `instagram_manage_insights` belum diberikan. Data Meta bisa tertunda sampai 48 jam. |
+| **Cocokkan dengan kanal** tidak menampilkan video lama | Hanya Reels yang terbaca, paling banyak 500 terbaru. Video Facebook biasa dan postingan foto tidak ikut. |
 
 ## Rujukan
 

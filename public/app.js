@@ -417,7 +417,7 @@
   }
 
   function renderStats() {
-    const all = [...S.jobs.values()];
+    const all = [...S.jobs.values()].filter((j) => !j.external); // catatan dari kanal bukan hasil produksi
     const c = (s) => all.filter((j) => j.status === s).length;
     const cost = all.reduce((a, j) => a + (j.costUsd || 0), 0);
     const box = $('stats');
@@ -584,7 +584,7 @@
     const d = divOf(divisionId);
     if (!d) return switchTab('command');
     const st = stageInfo(si);
-    const jobs = jobsSorted().filter((j) => j.divisionId === divisionId && j.status !== 'cancelled');
+    const jobs = jobsSorted().filter((j) => j.divisionId === divisionId && j.status !== 'cancelled' && !j.external);
     const working = jobs.find((j) => j.status === 'running' && j.stageIndex === si);
     const waiting = jobs.filter((j) => ['queued', 'running'].includes(j.status) && j.stageIndex <= si && j !== working).length;
 
@@ -716,7 +716,7 @@
       box.replaceChildren(el('div', { class: 'empty', text: 'Belum ada divisi. Buat satu untuk tiap niche.' }));
       return;
     }
-    const all = [...S.jobs.values()];
+    const all = [...S.jobs.values()].filter((j) => !j.external);
     box.replaceChildren(
       ...S.divisions.map((d) => {
         const js = all.filter((j) => j.divisionId === d.id);
@@ -861,6 +861,7 @@
     const fSt = $('jobStatusFilter').value;
     const list = jobsSorted().filter(
       (j) =>
+        !j.external &&
         (!fDiv || j.divisionId === fDiv) &&
         (!fSt || (fSt === 'active' ? ['queued', 'running'].includes(j.status) : fSt === 'error' ? ['error', 'cancelled'].includes(j.status) : j.status === fSt)),
     );
@@ -1208,6 +1209,7 @@
         el('div', { class: 'alert bad' }, [
           el('div', { text: `Video “${title}” akan ditarik dari: ${names}.` }),
           el('div', { class: 'small', text: 'Postingan di kanal itu dihapus, termasuk views, suka, dan komentarnya. Ini tidak bisa dibatalkan; mengunggah lagi membuat postingan baru dari nol.' }),
+          !hasVideo(j) ? el('div', { class: 'small', text: 'File video ini tidak ada di server, jadi video tidak bisa diunggah lagi dari kantor setelah ditarik.' }) : null,
           fullyOut ? el('div', { class: 'small', text: 'Tidak ada kanal yang tersisa, jadi video kembali ke rak dengan status ditarik dari penayangan. Video tidak akan diunggah otomatis lagi.' }) : null,
           manual.length ? el('div', { class: 'small', text: `${manual.map((p) => pInfo(p).name).join(', ')}: hanya ditandai di sini. Hapus videonya sendiri di aplikasinya.` }) : null,
         ]),
@@ -1245,7 +1247,8 @@
   }
   const titleOfPub = (j) => (j.publish && j.publish.meta && j.publish.meta.youtube && j.publish.meta.youtube.title) || j.title || j.topic || 'Tanpa judul';
   const withdrawBtn = (j, msgId) => (j.publish && Object.values(j.publish.targets).some((t) => t.status === 'done') ? el('button', { class: 'btn small quiet danger push', text: 'Tarik dari penayangan', onclick: () => openWithdraw(j, msgId) }) : null);
-  const republishBtn = (j, platforms, msgId, text = 'Unggah ulang') =>
+  // Tanpa file video tidak ada yang bisa diunggah ulang.
+  const republishBtn = (j, platforms, msgId, text = 'Unggah ulang') => hasVideo(j) &&
     el('button', { class: 'btn small', text, title: 'Diunggah sekarang, hanya karena Anda menekan tombol ini', onclick: () => confirm(`Unggah ulang video ini${platforms ? ` ke ${platforms.map((p) => pInfo(p).name).join(', ')}` : ''} sekarang? Ini membuat postingan baru.`) && pubAction(j, 'republish', platforms ? { platforms } : {}, 'Mulai diunggah ulang.', msgId) });
 
   // ---- Tandai video yang sudah tayang dari kanal. Tidak ada yang diunggah. ----
@@ -1261,11 +1264,17 @@
   const syncIssueOf = (j, p) => {
     const t = j.publish && j.publish.targets && j.publish.targets[p];
     if (j.status !== 'done') return 'Belum siap';
-    if (t && ['done', 'uploading', 'withdrawn'].includes(t.status)) return 'Sudah tercatat';
+    if (t && (['uploading', 'withdrawn'].includes(t.status) || (t.status === 'done' && !t.noStats))) return 'Sudah tercatat';
     return null;
   };
-  const syncBtns = (d, j) => syncPlatforms(d).filter((p) => !syncIssueOf(j, p)).map((p) => el('button', { type: 'button', class: 'btn small ghost', text: `Sudah tayang di ${pInfo(p).name}, tempel URL`, title: 'Hanya menandai tayang, tidak mengunggah', onclick: () => openLinkOne(d, p, j) }));
-  const fmtClip = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '');
+  const syncMissing = (d, p) => jobsSorted().filter((j) => j.divisionId === d.id && !syncIssueOf(j, p)).length;
+  // Satu tombol untuk semua kanal yang belum tercatat; kanalnya dipilih di dialog bila lebih dari satu.
+  const syncBtns = (d, j) => {
+    const ps = syncPlatforms(d).filter((p) => !syncIssueOf(j, p));
+    if (!ps.length) return [];
+    return [el('button', { type: 'button', class: 'btn small ghost', text: ps.length > 1 ? 'Sudah tayang, tempel URL' : `Sudah tayang di ${pInfo(ps[0]).name}, tempel URL`, title: 'Hanya menandai tayang, tidak mengunggah', onclick: () => openLinkOne(d, ps, j) })];
+  };
+  const fmtClip = (s) => (Number.isFinite(s) ? `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}` : '');
   // Kirim ke meja Sosmed mengunggah video; minta kepastian dulu karena video lama yang sudah tayang akan terunggah dua kali.
   function confirmSend(j) {
     const d = divOf(j.divisionId);
@@ -1273,154 +1282,229 @@
     return confirm('Video ini akan diunggah ke kanal tujuan (langsung, atau saat sesi antrean). Kalau video ini sudah pernah tayang, batalkan dan pakai "Sudah tayang, tempel URL" supaya tidak terunggah dua kali. Kirim sekarang?');
   }
 
-  // Bagian tab Antrean: video yang belum tercatat tayang (misalnya setelah pindah server), per kanal.
+  // Satu baris per sosmed yang terhubung: berapa video rak yang belum tercatat di sana, dan tombol untuk mencocokkan.
+  const syncRows = (d) => syncPlatforms(d).map((p) => {
+    const n = syncMissing(d, p);
+    const name = pInfo(p).name;
+    return el('div', { class: 'syncrow' }, [
+      el('div', { class: 'grow' }, [el('div', { class: 'item-title', text: name }), el('div', { class: 'muted small', text: n ? `${n} video di rak belum tercatat tayang di sini` : shelfJobs(d.id).some((j) => j.status === 'done') ? 'Semua video jadi di rak sudah tercatat di sini' : 'Belum ada video jadi di rak' })]),
+      el('button', { type: 'button', class: 'btn small', text: 'Cocokkan', 'aria-label': `Cocokkan dengan kanal ${name}`, onclick: () => openSync(d, p) }),
+    ]);
+  });
+  const SYNC_HINT = 'Untuk video yang sudah tayang tetapi belum tercatat di kantor, misalnya setelah pindah server. Video yang hanya ada di kanal bisa dimasukkan ke rak supaya statistiknya terpantau. Tidak ada yang diunggah.';
   function syncSections(d) {
-    return syncPlatforms(d).flatMap((p) => {
-      const n = jobsSorted().filter((j) => j.divisionId === d.id && !j.publish && !syncIssueOf(j, p)).length;
-      if (!n) return [];
-      const name = pInfo(p).name;
-      return [
-        el('h4', { text: `Belum tercatat tayang di ${name} (${n})` }),
-        el('div', { class: 'muted small', text: `Kantor belum punya catatan tayang untuk video ini, misalnya setelah pindah server. Kalau sudah tayang di ${name}, jangan kirim ke meja Sosmed karena akan terunggah dua kali. Cocokkan dengan kanal untuk menandainya tayang tanpa mengunggah.` }),
-        el('div', { class: 'row' }, [el('button', { type: 'button', class: 'btn small', text: 'Cocokkan dengan kanal', onclick: () => openSync(d, p) })]),
-      ];
-    });
-  }
-
-  function syncDone(body, results, ok) {
-    const title = (id) => { const j = S.jobs.get(id); return j ? titleOfPub(j) : id; };
-    const okN = Object.values(results).filter((r) => r.ok).length;
-    const bad = Object.entries(results).filter(([, r]) => !r.ok);
-    if (okN) $('socMsg').textContent = `${okN} video ditandai tayang.`;
-    body.replaceChildren(el('div', { class: 'form' }, [
-      el('div', { class: okN ? 'alert ok' : 'alert bad', text: okN ? `${okN} video ditandai tayang. Tidak ada yang diunggah.` : 'Tidak ada video yang bisa ditandai tayang.' }),
-      ...bad.map(([id, r]) => el('div', { class: 'small' }, [el('b', { text: `${title(id)}: ` }), el('span', { class: 'error', text: r.error })])),
-      el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'button', text: 'Tutup', onclick: closeDialog })]),
-    ]));
-    if (ok) ok();
+    const rows = syncRows(d);
+    return rows.length ? [el('h4', { text: 'Cocokkan dengan kanal' }), el('div', { class: 'muted small', text: SYNC_HINT }), ...rows] : [];
   }
 
   // Satu video: tempel URL postingan yang sudah tayang.
-  function openLinkOne(d, p, j) {
-    const name = pInfo(p).name;
-    const url = el('input', { type: 'text', placeholder: `Tempel URL video ${name}`, 'aria-label': `URL video ${name}`, autocomplete: 'off' });
-    const msg = el('div', { class: 'small error' });
+  function openLinkOne(d, platforms, j) {
+    const sel = platforms.length > 1 ? el('select', {}, platforms.map((p) => el('option', { value: p, text: pInfo(p).name }))) : null;
+    const cur = () => (sel ? sel.value : platforms[0]);
+    const url = el('input', { type: 'text', autocomplete: 'off' });
+    const urlText = el('span');
+    const msg = el('div', { class: 'small error', role: 'alert' });
     const go = el('button', { class: 'btn small primary', type: 'submit', text: 'Tandai tayang' });
+    const paint = () => {
+      const name = pInfo(cur()).name;
+      urlText.textContent = `URL ${name}`;
+      url.placeholder = `Tempel URL video ${name}`;
+      msg.textContent = '';
+    };
+    if (sel) sel.onchange = paint;
+    paint();
     const form = el('form', { class: 'form' }, [
-      el('div', { class: 'muted small', text: `Tempel tautan video ${name} yang sudah tayang untuk "${titleOfPub(j)}". Video tidak diunggah ulang; tautan, tanggal tayang, dan statistik diambil dari kanal.` }),
-      el('label', {}, [`URL ${name}`, url]),
+      el('div', { class: 'muted small', text: `Tempel tautan video yang sudah tayang untuk "${titleOfPub(j)}". Video tidak diunggah ulang; tautan, tanggal tayang, dan statistik diambil dari kanal.` }),
+      sel ? el('label', {}, ['Kanal', sel]) : null,
+      el('label', {}, [urlText, url]),
       msg,
       el('div', { class: 'row end' }, [el('button', { class: 'btn small ghost', type: 'button', text: 'Batal', onclick: closeDialog }), go]),
     ]);
+    const fail = (text) => {
+      msg.textContent = text;
+      go.disabled = false;
+      go.textContent = 'Tandai tayang';
+    };
     form.onsubmit = async (e) => {
       e.preventDefault();
       if (!url.value.trim()) return (msg.textContent = 'Isi URL videonya dulu.');
       go.disabled = true;
       go.textContent = 'Memproses…';
       try {
-        const r = await api(`/api/divisions/${d.id}/social/${p}/link`, { method: 'POST', body: { links: [{ jobId: j.id, post: url.value.trim() }] } });
+        const r = await api(`/api/divisions/${d.id}/social/${cur()}/link`, { method: 'POST', body: { links: [{ jobId: j.id, post: url.value.trim() }] } });
         for (const nj of r.jobs) S.jobs.set(nj.id, nj);
         renderSocial();
         renderShelf();
         const res = r.results[j.id];
-        if (res && res.ok) {
-          $('socMsg').textContent = 'Video ditandai tayang.';
-          closeDialog();
-        } else {
-          msg.textContent = (res && res.error) || 'Tidak bisa ditandai tayang.';
-          go.disabled = false;
-          go.textContent = 'Tandai tayang';
-        }
+        if (!res || !res.ok) return fail((res && res.error) || 'Tidak bisa ditandai tayang.');
+        $('socMsg').textContent = $('shelfMsg').textContent = 'Video ditandai tayang.';
+        closeDialog();
       } catch (err) {
-        msg.textContent = `Gagal: ${err.message}`;
-        go.disabled = false;
-        go.textContent = 'Tandai tayang';
+        fail(`Gagal: ${err.message}`);
       }
     };
-    openDialog(`Sudah tayang di ${name}`, form);
+    openDialog(sel ? 'Video sudah tayang' : `Sudah tayang di ${pInfo(cur()).name}`, form);
   }
 
-  // Baca daftar video di kanal, cocokkan dengan video divisi, lalu tandai yang dipilih.
+  // Baca daftar video di kanal, cocokkan dengan video divisi, lalu terapkan yang dipilih.
   function openSync(d, p) {
     const name = pInfo(p).name;
-    const body = el('div', { class: 'form' }, [el('div', { class: 'muted small', text: `Membaca daftar video di kanal ${name}…` })]);
+    const body = el('div', { class: 'form' }, [el('div', { class: 'muted small', role: 'status', text: `Membaca daftar video di kanal ${name}…` })]);
     openDialog(`Cocokkan dengan kanal ${name}`, body);
     api(`/api/divisions/${d.id}/social/${p}/scan`, { method: 'POST', body: {} })
       .then((r) => renderSyncResult(d, p, body, r))
-      .catch((err) => body.replaceChildren(el('div', { class: 'alert bad', text: `Gagal membaca kanal: ${err.message}` }), el('div', { class: 'row end' }, [el('button', { class: 'btn small primary', type: 'button', text: 'Tutup', onclick: closeDialog })])));
+      .catch((err) => body.replaceChildren(
+        el('div', { class: 'alert bad', text: `Gagal membaca kanal: ${err.message}` }),
+        el('div', { class: 'row end' }, [el('button', { class: 'btn small ghost', type: 'button', text: 'Tutup', onclick: closeDialog }), el('button', { class: 'btn small primary', type: 'button', text: 'Coba lagi', onclick: () => openSync(d, p) })]),
+      ));
   }
 
+  // Hasil penerapan, dengan langkah berikutnya: sosmed terhubung lain yang masih punya video rak belum tercatat.
+  function syncDone(d, p, body, done) {
+    const others = syncPlatforms(d).filter((q) => q !== p && syncMissing(d, q));
+    const parts = [done.linked ? `${done.linked} video ditandai tayang` : '', done.adopted ? `${done.adopted} video masuk rak` : ''].filter(Boolean);
+    const text = parts.length ? `${parts.join(', ')}. Tidak ada yang diunggah.` : 'Tidak ada video yang bisa diterapkan.';
+    if (parts.length) $('socMsg').textContent = $('shelfMsg').textContent = text;
+    body.replaceChildren(el('div', { class: 'form' }, [
+      el('div', { class: parts.length ? 'alert ok' : 'alert bad', role: 'status', text }),
+      ...done.errors.map((e) => el('div', { class: 'small' }, [el('b', { text: `${e.title}: ` }), el('span', { class: 'error', text: e.error })])),
+      others.length ? el('div', { class: 'muted small', text: 'Kalau video yang sama juga tayang di sosmed lain, cocokkan juga supaya views-nya dijumlahkan di video yang sama.' }) : null,
+      el('div', { class: 'row end' }, [
+        el('button', { class: 'btn small ghost', type: 'button', text: 'Kembali ke daftar', onclick: () => openSync(d, p) }),
+        ...others.map((q) => el('button', { class: 'btn small', type: 'button', text: `Lanjut cocokkan dengan ${pInfo(q).name}`, onclick: () => openSync(d, q) })),
+        el('button', { class: 'btn small primary', type: 'button', text: 'Selesai', onclick: closeDialog }),
+      ]),
+    ]));
+    body.querySelector('.btn.primary').focus();
+  }
+
+  const PICK_MAX = 60; // pilihan manual per video: cukup yang durasinya paling dekat
   function renderSyncResult(d, p, body, r) {
     const name = pInfo(p).name;
-    const line = (po) => [po.title, fmtClip(po.duration), fmtAt(po.publishedAt, d), po.privacy && po.privacy !== 'public' ? po.privacy : ''].filter(Boolean).join(' · ');
+    const postTitle = (po) => po.title || 'Tanpa judul';
+    const facts = (po) => [fmtClip(po.duration), po.publishedAt ? fmtAt(po.publishedAt, d) : '', Number.isFinite(po.views) ? `${fmtViews(po.views)} views` : '', po.privacy && po.privacy !== 'public' ? po.privacy : ''].filter(Boolean).join(' · ');
+    const line = (po) => [postTitle(po), facts(po)].filter(Boolean).join(' · ');
+    const noteText = (po) => (po.note ? 'Sudah ada di rak sebagai catatan tersendiri; keduanya akan digabung.' : '');
+    const loose = [...(r.others || []), ...(r.recorded || [])];
+    const nearest = (row) => {
+      const gap = (po) => (Number.isFinite(row.duration) && Number.isFinite(po.duration) ? Math.abs(row.duration - po.duration) : 1e6);
+      return loose.slice().sort((x, y) => gap(x) - gap(y) || (y.publishedAt || 0) - (x.publishedAt || 0)).slice(0, PICK_MAX);
+    };
     const items = r.rows.map((row) => {
-      const opts = row.alternatives;
+      const found = !!row.post;
+      const opts = found ? row.alternatives : nearest(row);
       const cb = el('input', { type: 'checkbox' });
       cb.checked = row.status === 'match';
-      const sel = opts.length > 1 ? el('select', { 'aria-label': `Pilih video kanal untuk ${row.title}` }, opts.map((o) => el('option', { value: o.id, text: line(o) }))) : null;
-      const url = row.status === 'match' ? null : el('input', { type: 'text', placeholder: row.post ? `Atau tempel URL ${name}` : `Tempel URL ${name} bila sudah tayang`, 'aria-label': `URL ${name} untuk ${row.title}`, autocomplete: 'off' });
+      const option = (o) => el('option', { value: o.id, text: line(o) });
+      const sel = found
+        ? opts.length > 1 ? el('select', { 'aria-label': `Pilih video kanal untuk ${row.title}` }, opts.map(option)) : null
+        : opts.length ? el('select', { 'aria-label': `Pilih video kanal untuk ${row.title}` }, [el('option', { value: '', text: `Pilih video ${name} yang sama` }), ...opts.map(option)]) : null;
+      const url = row.status === 'match' ? null : el('input', { type: 'text', placeholder: sel || found ? `Atau tempel URL ${name}` : `Tempel URL ${name} bila sudah tayang`, 'aria-label': `URL ${name} untuk ${row.title}`, autocomplete: 'off' });
       const cur = () => (sel ? opts.find((o) => o.id === sel.value) : row.post);
       const open = el('a', { class: 'btn small ghost open', target: '_blank', rel: 'noopener noreferrer', text: 'Buka di kanal' });
       const info = el('div', { class: 'muted small' });
       const paint = () => {
         const po = cur();
-        if (!po) return;
-        info.textContent = sel ? '' : line(po);
-        open.href = po.url;
+        info.textContent = po ? [sel ? '' : line(po), noteText(po)].filter(Boolean).join('. ') : '';
+        info.classList.toggle('hidden', !info.textContent);
+        open.classList.toggle('hidden', !po || !po.url);
+        if (po && po.url) open.href = po.url;
       };
       paint();
-      const head = row.post ? el('label', { class: 'check' }, [cb, el('span', {}, [` ${row.title}`])]) : el('div', { class: 'item-title', text: row.title });
-      return { row, cb, sel, url, cur, paint, node: el('div', { class: 'srow' }, [head, sel, row.post ? info : null, row.post ? open : null, url]) };
+      const head = found ? el('label', { class: 'check' }, [cb, el('span', { text: row.title })]) : el('div', { class: 'srow-title', text: [row.title, fmtClip(row.duration)].filter(Boolean).join(' · ') });
+      const pick = () => {
+        const typed = url && url.value.trim();
+        if (typed) return typed;
+        const po = cur();
+        return po && (!found || cb.checked) ? po.id : null;
+      };
+      return { row, cb, sel, url, paint, pick, node: el('div', { class: 'srow' }, [head, sel, info, open, url]) };
     });
-    const picks = () => items.flatMap((it) => {
-      const typed = it.url && it.url.value.trim();
-      if (typed) return [{ jobId: it.row.jobId, post: typed }];
-      return it.row.post && it.cb.checked ? [{ jobId: it.row.jobId, post: it.cur().id }] : [];
+    // Ada di kanal, belum ada di rak.
+    const adds = (r.others || []).map((po) => {
+      const cb = el('input', { type: 'checkbox' });
+      const near = po.similar && po.similar.length ? `Mirip dengan "${po.similar[0]}" di rak. Kalau videonya sama, pilih di bagian Perlu dicek.` : '';
+      return { po, cb, node: el('div', { class: 'srow' }, [
+        el('label', { class: 'check' }, [cb, el('span', {}, [postTitle(po), el('div', { class: 'muted small', text: facts(po) }), near ? el('div', { class: 'muted small', text: near }) : null])]),
+        po.url ? el('a', { class: 'btn small ghost open', href: po.url, target: '_blank', rel: 'noopener noreferrer', text: 'Buka di kanal', 'aria-label': `Buka ${postTitle(po)} di kanal` }) : null,
+      ]) };
     });
-    const msg = el('div', { class: 'small error' });
-    const go = el('button', { class: 'btn small primary', type: 'button', text: 'Tandai tayang', disabled: '' });
+    const links = () => items.map((it) => ({ jobId: it.row.jobId, post: it.pick() })).filter((x) => x.post);
+    // Postingan yang dipilih untuk video rak tidak ikut dibuatkan catatan baru.
+    const newIds = () => {
+      const used = new Set(links().map((l) => l.post));
+      return adds.filter((a) => a.cb.checked && !used.has(a.po.id)).map((a) => a.po.id);
+    };
+    const all = el('input', { type: 'checkbox' });
+    const msg = el('div', { class: 'small error', role: 'alert' });
+    const go = el('button', { class: 'btn small primary', type: 'button' });
     const refresh = () => {
-      const n = picks().length;
-      go.textContent = n ? `Tandai tayang (${n})` : 'Tandai tayang';
-      go.disabled = !n;
+      const l = links().length;
+      const a = newIds().length;
+      go.textContent = l && a ? `Tandai ${l} tayang, masukkan ${a} ke rak` : l ? `Tandai tayang (${l})` : a ? `Masukkan ke rak (${a})` : 'Belum ada yang dipilih';
+      go.disabled = !l && !a;
+      all.checked = !!adds.length && adds.every((x) => x.cb.checked);
     };
     for (const it of items) {
       it.cb.onchange = refresh;
       if (it.sel) it.sel.onchange = () => (it.paint(), refresh());
       if (it.url) it.url.oninput = refresh;
     }
+    for (const a of adds) a.cb.onchange = refresh;
+    all.onchange = () => (adds.forEach((a) => (a.cb.checked = all.checked)), refresh());
     const group = (status, title, hint) => {
       const list = items.filter((it) => it.row.status === status);
       return list.length ? [el('h4', { text: `${title} (${list.length})` }), el('div', { class: 'muted small', text: hint }), ...list.map((it) => it.node)] : [];
     };
-    const others = r.others || [];
-    go.onclick = async () => {
-      go.disabled = true;
-      go.textContent = 'Memproses…';
-      try {
-        const res = await api(`/api/divisions/${d.id}/social/${p}/link`, { method: 'POST', body: { links: picks() } });
+    // Server menerima paling banyak 100 per permintaan.
+    const inBatches = async (list, act, make, each) => {
+      for (let i = 0; i < list.length; i += 100) {
+        const res = await api(`/api/divisions/${d.id}/social/${p}/${act}`, { method: 'POST', body: make(list.slice(i, i + 100)) });
         for (const j of res.jobs) S.jobs.set(j.id, j);
-        renderSocial();
-        renderShelf();
-        syncDone(body, res.results);
-      } catch (err) {
-        msg.textContent = `Gagal: ${err.message}`;
-        refresh();
+        for (const [key, x] of Object.entries(res.results)) each(key, x);
       }
     };
+    go.onclick = async () => {
+      const l = links();
+      const a = newIds();
+      const done = { linked: 0, adopted: 0, errors: [] };
+      const rowTitle = new Map(items.map((it) => [it.row.jobId, it.row.title]));
+      const addTitle = new Map(adds.map((x) => [x.po.id, postTitle(x.po)]));
+      go.disabled = true;
+      go.textContent = 'Memproses…';
+      msg.textContent = '';
+      let failed = null;
+      try {
+        await inBatches(l, 'link', (links) => ({ links }), (id, x) => (x.ok ? done.linked++ : done.errors.push({ title: rowTitle.get(id) || id, error: x.error })));
+        await inBatches(a, 'adopt', (posts) => ({ posts }), (id, x) => (x.ok ? done.adopted++ : done.errors.push({ title: addTitle.get(id) || id, error: x.error })));
+      } catch (err) {
+        failed = err;
+      }
+      renderSocial();
+      renderShelf();
+      if (failed && !done.linked && !done.adopted) {
+        msg.textContent = `Gagal: ${failed.message}`;
+        return refresh();
+      }
+      if (failed) done.errors.push({ title: 'Sebagian belum diproses', error: failed.message });
+      syncDone(d, p, body, done);
+    };
+    const empty = !items.length && !adds.length;
     body.replaceChildren(el('div', { class: 'form' }, [
-      el('div', { class: 'muted small', text: `${r.total} video terbaca di kanal${r.truncated ? ' (hanya yang terbaru)' : ''}. ${items.length} video di kantor belum tercatat tayang. Tidak ada yang diunggah.` }),
-      ...(items.length ? [] : [el('div', { class: 'muted small', text: 'Semua video divisi ini sudah tercatat tayang di kanal ini.' })]),
+      el('div', { class: 'muted small', text: r.total ? `${r.total} video terbaca di kanal${r.truncated ? ' (hanya yang terbaru)' : ''}. Tidak ada yang diunggah.` : `Tidak ada video${p === 'facebook' || p === 'instagram' ? ' Reels' : ''} yang terbaca di kanal ${name} ini.` }),
+      empty && r.total ? el('div', { class: 'alert ok', text: 'Semua video kanal ini sudah tercatat di rak.' }) : null,
       ...group('match', 'Cocok', 'Judul dan durasinya sama dengan satu video di kanal. Periksa lalu lepas centang yang salah.'),
       ...group('check', 'Perlu dicek', 'Mirip tetapi belum pasti. Pilih video kanal yang benar lalu centang, atau tempel URL-nya.'),
-      ...group('none', 'Tidak ditemukan', `Tidak ada video serupa di kanal. Kalau sudah tayang di ${name}, tempel URL-nya.`),
-      others.length ? el('details', { class: 'fold', 'data-k': 'syncothers' }, [
-        el('summary', { text: `Video di kanal tanpa pasangan (${others.length})` }),
-        el('div', { class: 'fold-body' }, others.map((po) => el('div', { class: 'small' }, [`${line(po)} `, el('a', { class: 'btn small ghost', href: po.url, target: '_blank', rel: 'noopener noreferrer', text: 'Buka' })]))),
-      ]) : null,
+      ...group('none', 'Tidak ditemukan', `Tidak ada judul yang mirip di kanal. Kalau videonya tayang di ${name} dengan judul lain, pilih sendiri. Kalau belum tayang, biarkan kosong.`),
+      ...(adds.length ? [
+        el('h4', { text: `Ada di kanal, belum ada di rak (${adds.length})` }),
+        el('div', { class: 'muted small', text: 'Dicatat di rak tanpa file video, supaya views-nya terpantau dan idenya tidak diulang. Pilih hanya yang milik divisi ini.' }),
+        adds.length > 1 ? el('label', { class: 'check' }, [all, el('b', { text: 'Pilih semua' })]) : null,
+        ...adds.map((a) => a.node),
+      ] : []),
       msg,
-      el('div', { class: 'row end' }, [el('button', { class: 'btn small ghost', type: 'button', text: 'Tutup', onclick: closeDialog }), go]),
-    ].filter(Boolean)));
+      el('div', { class: 'row end syncfoot' }, [el('button', { class: 'btn small ghost', type: 'button', text: 'Tutup', onclick: closeDialog }), empty ? null : go]),
+    ]));
     refresh();
   }
 
@@ -1487,6 +1571,7 @@
     };
     const form = el('form', { class: 'form' }, [
       el('div', { class: 'muted small', text: `Pilih video yang ingin diterbitkan juga ke ${name}. Kanal yang sudah tayang tidak diubah.` }),
+      syncPlatforms(d).includes(p) ? el('div', { class: 'muted small', text: `Kalau ada yang sudah pernah tayang di ${name}, cocokkan dulu dengan kanalnya supaya tidak terunggah dua kali.` }) : null,
       el('div', { class: 'wlist' }, [only ? null : el('label', { class: 'check' }, [all, el('b', { text: ' Pilih semua' })]), ...boxes.map((b) => b.row)].filter(Boolean)),
       el('label', {}, ['Terbitkan lewat', target]),
       ...notes.map((t) => el('div', { class: 'muted small', text: t })),
@@ -1695,8 +1780,15 @@
       }),
   );
 
+  // Tanpa berkas thumbnail: gambar dari YouTube bila videonya tayang di sana (dimuat langsung, tidak disimpan di server).
   function thumbEl(j, cls = 'thumb') {
     const f = (j.files || []).find((x) => x.name === 'thumbnail.jpg');
+    const yt = f ? null : window.youtubeThumb(j);
+    if (yt) {
+      const img = el('img', { class: cls, src: yt, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+      img.onerror = () => img.replaceWith(el('div', { class: `${cls} empty-thumb`, text: 'Tanpa gambar' }));
+      return img;
+    }
     return f ? el('img', { class: cls, src: `/api/jobs/${j.id}/files/thumbnail.jpg?v=${Math.round(f.mtime)}`, alt: '', loading: 'lazy' }) : el('div', { class: `${cls} empty-thumb`, text: 'Tanpa gambar' });
   }
 
@@ -1821,7 +1913,7 @@
       shelf.length ? el('div', { class: 'list' }, shelf.map((j) => row(j, `Lolos QC ${fmtTime(j.publish.createdAt)}`, [nowBtn(j), queues.length ? el('button', { class: 'btn small', text: 'Masukkan antrean', onclick: () => pubAction(j, 'requeue', {}, 'Masuk antrean.') }) : null, cancelBtn(j)]))) : null,
       pulled.length ? el('h4', { text: `Ditarik dari penayangan (${pulled.length})` }) : null,
       pulled.length ? el('div', { class: 'muted small', text: 'Video ini tidak diunggah otomatis lagi. Hanya tombol Unggah ulang di sini yang bisa menayangkannya lagi.' }) : null,
-      pulled.length ? el('div', { class: 'list' }, pulled.map((j) => row(j, `Ditarik ${fmtTime(j.publish.withdrawnAt || 0)}`, [republishBtn(j, null, 'socMsg')]))) : null,
+      pulled.length ? el('div', { class: 'list' }, pulled.map((j) => row(j, `Ditarik ${fmtTime(j.publish.withdrawnAt || 0)}`, [republishBtn(j, null, 'socMsg') || null]))) : null,
       live.length ? el('h4', { text: `Sedang diterbitkan (${live.length})` }) : null,
       live.length ? el('div', { class: 'list' }, live.map((j) => row(j, j.publish.status === 'uploading' ? 'Mengunggah' : j.publish.scheduledAt > Date.now() ? `Dijadwalkan ${fmtAt(j.publish.scheduledAt, d)}` : 'Menunggu giliran unggah', [cancelBtn(j)]))) : null,
       failed.length ? el('h4', { text: `Gagal (${failed.length})` }) : null,
@@ -1863,7 +1955,7 @@
         t.status === 'done' && t.draft ? el('div', { class: 'muted small', text: `Video ada di kotak masuk aplikasi ${pInfo(p).name}. Tayangkan dari sana; caption tidak ikut terkirim, salin dari bagian Caption di bawah.` }) : null,
         t.status === 'done' && !t.draft && t.noStats && !t.url ? el('div', { class: 'muted small', text: 'Tayang sebagai privat, jadi belum ada tautan dan statistik.' }) : null,
         t.status === 'withdrawn' ? el('div', { class: 'muted small', text: `Ditarik ${fmtTime(t.withdrawnAt || 0)}.${t.withdrawnManual ? ` Hanya ditandai di sini; hapus videonya sendiri di aplikasi ${pInfo(p).name}.` : ' Postingan sudah dihapus dari kanal.'} Tidak diunggah otomatis lagi.` }) : null,
-        t.status === 'withdrawn' && Object.keys(pub.meta || {}).length ? el('div', { class: 'row' }, [republishBtn(j, [p], 'socMsg', `Unggah ulang ke ${pInfo(p).name}`)]) : null,
+        t.status === 'withdrawn' && Object.keys(pub.meta || {}).length && hasVideo(j) ? el('div', { class: 'row' }, [republishBtn(j, [p], 'socMsg', `Unggah ulang ke ${pInfo(p).name}`)]) : null,
         t.status === 'uploading' ? el('div', { class: 'bar' }, [el('div', { class: 'fill', style: `width:${Math.round((t.progress || 0) * 100)}%` })]) : null,
         t.error ? el('div', { class: 'small error', text: t.error }) : null,
         t.thumbnail && t.thumbnail.status === 'set' ? el('div', { class: 'muted small', text: 'Thumbnail kustom terpasang.' }) : null,
@@ -1954,13 +2046,14 @@
   function openDialog(title, body) {
     const ae = document.activeElement;
     if ($('dialog').classList.contains('hidden')) {
-      dialogOpener = ae && ae !== document.body ? { node: ae, text: (ae.textContent || '').trim() } : null;
+      dialogOpener = ae && ae !== document.body ? { node: ae, text: (ae.textContent || '').trim(), label: ae.getAttribute('aria-label') } : null;
     }
     $('dialogTitle').textContent = title;
     $('dialogBody').replaceChildren(body);
     $('dialog').classList.remove('hidden');
     const f = $('dialogBody').querySelector('input:not([readonly])');
     if (f) setTimeout(() => f.focus(), 50);
+    else $('dialogClose').focus(); // dialog tanpa isian: fokus tetap masuk ke dialog, tidak tertinggal di halaman belakang
   }
   function closeDialog() {
     $('dialog').classList.add('hidden');
@@ -1970,7 +2063,7 @@
     if (!o) return;
     let t = o.node.isConnected ? o.node : null;
     if (!t && o.text) {
-      t = [...document.querySelectorAll('#modal button')].find((b) => (b.textContent || '').trim() === o.text) || null;
+      t = [...document.querySelectorAll('#modal button')].find((b) => (b.textContent || '').trim() === o.text && b.getAttribute('aria-label') === o.label) || null;
     }
     if (t) t.focus();
   }
@@ -2756,6 +2849,7 @@
     if (j.status === 'error') return ['Gagal diproses', 'error'];
     if (j.status === 'cancelled') return ['Dibatalkan', 'cancelled'];
     if (j.qc === 'perbaikan') return ['QC: perlu perbaikan', 'error'];
+    if (j.external && isLive(j)) return ['Tayang, tanpa file', 'done'];
     if (isLive(j)) return [pubLabel(j), j.publish.status === 'partial' ? 'error' : ['published', 'partial'].includes(j.publish.status) ? 'done' : PUB_PILL[j.publish.status] || ''];
     if (j.publish && j.publish.status !== 'cancelled') return [PUB_LABEL[j.publish.status] || j.publish.status, PUB_PILL[j.publish.status] || ''];
     if (j.qc === 'siap') return ['Siap unggah', 'queued'];
@@ -2834,7 +2928,7 @@
       (f === 'work' && ['queued', 'running'].includes(j.status)) ||
       (j.publish && j.publish.targets[f] && j.publish.targets[f].status === 'done');
     const list = all.filter(match);
-    const sig = JSON.stringify([d.id, f, list.map((j) => [j.id, j.status, j.qc, titleOf(j), j.publish && j.publish.status, viewsOf(j), (j.files || []).find((x) => x.name === 'thumbnail.jpg')?.mtime])]);
+    const sig = JSON.stringify([d.id, f, list.map((j) => [j.id, j.status, j.qc, titleOf(j), j.publish && j.publish.status, viewsOf(j), j.publish && Object.keys(j.publish.targets), (j.files || []).find((x) => x.name === 'thumbnail.jpg')?.mtime]), all.length, syncPlatforms(d).map((p) => [p, syncMissing(d, p)])]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     const count = (fn) => all.filter(fn).length;
@@ -2858,6 +2952,7 @@
         anyLive ? el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Perbarui statistik', onclick: (e) => refreshStats(e.currentTarget) }) : null,
       ]),
       connectionWarning(d, true),
+      syncPlatforms(d).length ? el('details', { class: 'fold', 'data-k': 'sync', open: all.length ? undefined : '' }, [el('summary', { text: 'Cocokkan dengan kanal' }), el('div', { class: 'fold-body' }, [el('div', { class: 'muted small', text: SYNC_HINT }), ...syncRows(d)])]) : null,
       el('div', { class: 'chips' }, filters.map(([v, t]) => el('button', { type: 'button', class: `chip ${f === v ? 'on' : ''}`, text: t, onclick: () => ((S.shelf.filter = v), renderShelf()) }))),
       list.length
         ? el('div', { class: 'gallery' }, list.map((j) => {
@@ -2872,7 +2967,7 @@
               el('div', { class: 'muted small', text: j.publish && j.publish.publishedAt ? `Tayang ${fmtAt(j.publish.publishedAt, d)}` : `Dibuat ${fmtTime(j.createdAt)}${j.revisions ? ` · ${j.revisions}× revisi` : ''}` }),
             ]);
           }))
-        : el('div', { class: 'empty', text: all.length ? 'Tidak ada video untuk filter ini.' : 'Rak masih kosong. Video yang selesai diproduksi akan tersimpan di sini.' }),
+        : el('div', { class: 'empty', text: all.length ? 'Tidak ada video untuk filter ini.' : `Rak masih kosong. Video yang selesai diproduksi akan tersimpan di sini. ${syncPlatforms(d).length ? 'Video yang sudah tayang di sosmed bisa diambil lewat Cocokkan dengan kanal.' : 'Untuk mengambil video yang sudah tayang, hubungkan akun sosmed divisi ini dulu di menu Sosmed.'}` }),
     ]);
   }
 
@@ -2996,13 +3091,13 @@
     if (pub) pubBtns.push(...extendBtns(d, j));
     pubBtns.push(...syncBtns(d, j));
     if (['queued', 'held', 'scheduled', 'failed'].includes(st)) pubBtns.push(el('button', { class: 'btn small quiet danger push', text: cancelLabel(j), onclick: () => confirm(cancelConfirm(j)) && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.', pubMsg) }));
-    if (pub && Object.values(pub.targets).some((t) => t.status === 'withdrawn') && Object.keys(pub.meta || {}).length) pubBtns.push(republishBtn(j, null, pubMsg, 'Unggah ulang'));
+    if (pub && Object.values(pub.targets).some((t) => t.status === 'withdrawn') && Object.keys(pub.meta || {}).length) pubBtns.push(republishBtn(j, null, pubMsg, 'Unggah ulang') || null);
     const wd = withdrawBtn(j, pubMsg);
     if (wd) pubBtns.push(wd);
     const pending = pub ? Object.entries(pub.targets).filter(([, t]) => t.status !== 'done') : [];
     const publication = [
       kv([
-        ['Status', pub ? pubLabel(j) : j.qc === 'siap' ? 'Belum dikirim ke meja Sosmed' : j.qc === 'perbaikan' ? 'Tertahan: QC minta perbaikan' : 'Belum siap'],
+        ['Status', j.external && pub ? videoState(j)[0] : pub ? pubLabel(j) : j.qc === 'siap' ? 'Belum dikirim ke meja Sosmed' : j.qc === 'perbaikan' ? 'Tertahan: QC minta perbaikan' : 'Belum siap'],
         ['Perkiraan diunggah', pub && st === 'queued' && pub.etaAt ? `${fmtAt(pub.etaAt, d)} (${tzOf(d)})` : ''],
         ['Kanal tujuan', (d.social && d.social.targets && d.social.targets.length) ? chanLabel(d) : 'belum diatur'],
       ]),
@@ -3119,10 +3214,10 @@
       el('div', { class: 'detail' }, [
         el('div', { class: 'row' }, [
           el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Semua video', onclick: () => shelfGo(null) }),
-          el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Detail produksi (log & tahapan)', onclick: () => openJob(j.id) }),
+          j.external ? null : el('button', { type: 'button', class: 'btn small ghost', style: 'flex:0 0 auto', text: 'Detail produksi (log & tahapan)', onclick: () => openJob(j.id) }),
         ]),
         el('div', { class: 'item-head' }, [el('h3', { class: 'item-title', style: 'white-space:normal', text: titleOf(j) }), el('span', { class: `pill ${pill}`, text: label })]),
-        kv([
+        kv(j.external ? [['Tayang pertama', fmtAt(j.createdAt, d)], ['Sumber', 'Dicatat dari kanal']] : [
           ['Dibuat', fmtTime(j.createdAt)],
           ['Selesai', j.stages && j.stages.review && j.stages.review.endedAt && j.status === 'done' ? fmtTime(j.stages.review.endedAt) : ''],
           ['QC', j.qc ? (j.qc === 'siap' ? 'Siap diunggah' : 'Perlu perbaikan') : ''],
@@ -3131,10 +3226,14 @@
         ]),
         running || j.error ? el('div', { class: 'activity', style: j.error ? 'border-color:rgba(239,68,68,.6);color:#fecaca' : '', text: j.error || j.activity || 'Sedang dikerjakan…' }) : null,
         running ? buildTimeline(j) : null,
-        video || el('div', { class: 'empty', text: running ? 'Video sedang dibuat ulang. Versi sebelumnya ada di folder versi-lama (lihat Detail produksi).' : 'File video tidak ditemukan.' }),
+        video || el('div', { class: 'empty', text: running ? 'Video sedang dibuat ulang. Versi sebelumnya ada di folder versi-lama (lihat Detail produksi).' : j.external ? `File video tidak ada di server ini, jadi video ${isLive(j) ? 'hanya bisa ditonton di kanalnya dan ' : ''}tidak bisa direvisi atau diterbitkan ke kanal baru.` : 'File video tidak ditemukan.' }),
         ...(isLive(j)
           ? [section('Analitik kanal', analytics), section('Publikasi', publication.filter(Boolean))]
           : [section('Publikasi', publication.filter(Boolean)), section('Analitik kanal', analytics)]),
+        ...(j.external ? [el('div', { class: 'actionbar' }, [el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Hapus dari rak', onclick: () => {
+          if (!confirm('Hapus catatan ini dari rak? Video di sosmed tidak ikut terhapus, tetapi views-nya tidak dihitung lagi di divisi ini.')) return;
+          api(`/api/jobs/${j.id}`, { method: 'DELETE' }).then(() => ($('shelfMsg').textContent = 'Catatan dihapus dari rak.'), (err) => ($('shelfMsg').textContent = `Gagal: ${err.message}`));
+        } })])] : [
         foldSec('qc', 'Hasil QC', [qcBtn ? el('div', { class: 'actionbar' }, [qcBtn]) : null, ...qcBody], j.qc === 'perbaikan'),
         foldSec('rules', `Aturan Do & Don't (${rules.length})`, [
           el('div', { class: 'muted small', text: 'Aturan yang berlaku untuk video divisi ini. Editor QC memeriksa kepatuhannya di laporan QC.' }),
@@ -3147,6 +3246,7 @@
           revForm,
         ], j.qc === 'perbaikan'),
         el('details', { class: 'fold', 'data-k': 'files' }, [el('summary', { text: `Berkas (${fileRows.length})` }), el('div', { class: 'fold-body' }, [el('div', { class: 'files' }, fileRows.length ? fileRows : [el('div', { class: 'muted small', text: 'Tidak ada berkas.' })])])]),
+        ]),
       ]),
     ]);
   }
