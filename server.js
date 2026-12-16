@@ -518,6 +518,18 @@ async function handle(req, res) {
       const r = await appSetup.resetTiktok((platform) => publisher.disconnectAll(platform));
       return send(res, 200, { ...socialInfo(), disconnected: r.disconnected });
     }
+    if (p === '/api/social/setup/meta' && req.method === 'PUT') {
+      appSetup.saveMeta(await readJson(req));
+      return send(res, 200, socialInfo());
+    }
+    if (p === '/api/social/setup/meta/reset' && req.method === 'POST') {
+      const r = await appSetup.resetMeta((platform) => publisher.disconnectAll(platform));
+      return send(res, 200, { ...socialInfo(), disconnected: r.disconnected });
+    }
+    const pg = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/(facebook|instagram)\/page$/);
+    if (pg && req.method === 'POST') {
+      return send(res, 200, publisher.choosePage(pg[1], pg[2], String((await readJson(req)).pageId || '')));
+    }
     if (p === '/api/social/setup/policy' && req.method === 'PUT') {
       const b = await readJson(req);
       appSetup.setPolicyLinks({ privacyUrl: b.privacyUrl, termsUrl: b.termsUrl });

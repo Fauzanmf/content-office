@@ -1,6 +1,48 @@
 // Panduan setup per platform sosmed (ditampilkan di modal). Diriset Des 2026 dari dokumentasi resmi
 // Google, Meta, dan TikTok. Tampilan console platform sering berubah: jika nama menu berbeda, cari yang paling mirip.
 // Langkah dengan copy: true menampilkan redirect URI kantor ini beserta tombol Salin.
+// sub: urutan klik di dalam satu langkah. perms: daftar [izin, kegunaannya].
+const META_USE_CASES = ['Alamat langsung. Ganti ID_APLIKASI dengan ID aplikasimu. Bila tidak terbuka, pakai menu kiri.', 'https://developers.facebook.com/apps/ID_APLIKASI/use_cases/'];
+const META_PAGE_PERMS = {
+  t: 'Tambahkan izin Halaman',
+  d: 'Izin ditambahkan di dashboard aplikasi Meta, di menu Kasus penggunaan. Bukan di Halaman Facebook-mu.',
+  link: 'https://developers.facebook.com/apps/', lt: 'Buka Aplikasi Saya',
+  sub: [
+    'Di Aplikasi Saya, klik aplikasimu.',
+    'Di menu kiri, klik Kasus penggunaan (ikon pensil, di bawah Tindakan yang Diperlukan).',
+    'Cari kasus penggunaan untuk mengelola Halaman ("Manage everything on your Page"), lalu klik tombol Sesuaikan (Customize) di sampingnya. Kalau tidak ada di daftar, tambahkan dulu lewat tombol tambah kasus penggunaan di halaman yang sama.',
+    'Di daftar izin dan fitur, cari tiap izin di bawah ini dan klik Tambahkan (Add) di sampingnya. Izin yang sudah aktif dilewati saja.',
+    'Selesai bila semuanya tidak lagi menampilkan tombol Tambahkan. Untuk Halaman milikmu sendiri, tidak perlu mengajukan App Review.',
+  ],
+  perms: [
+    ['pages_show_list', 'menampilkan daftar Halaman saat menghubungkan (biasanya sudah aktif)'],
+    ['pages_read_engagement', 'membaca data Halaman dan status video'],
+    ['pages_manage_posts', 'menerbitkan Reels'],
+    ['pages_manage_engagement', 'memasang sampul dan membaca statistik'],
+    ['pages_read_user_content', 'memasang sampul'],
+    ['read_insights', 'membaca jumlah views'],
+  ],
+  texts: [META_USE_CASES],
+};
+const META_IG_PERMS = {
+  t: 'Tambahkan izin Instagram',
+  d: 'Lewati bila hanya memakai Facebook. Tempatnya sama, di menu Kasus penggunaan.',
+  sub: [
+    'Di menu kiri aplikasi, klik Kasus penggunaan.',
+    'Pada "Kelola pesan & konten di Instagram", klik Sesuaikan (Customize).',
+    'Pilih bagian penyiapan API dengan Facebook Login (API setup with Facebook Login). Jangan pilih yang dengan Instagram Login.',
+    'Di langkah pertama bagian itu, untuk pengelolaan konten, klik tombol tambahkan semua izin yang diperlukan (Add all required permissions). Izin untuk pesan tidak perlu.',
+    'Buka daftar izin dan fitur, lalu pastikan semua izin di bawah ini aktif. Yang belum, klik Tambahkan (Add).',
+  ],
+  perms: [
+    ['instagram_basic', 'mengenali akun Instagram'],
+    ['instagram_content_publish', 'menerbitkan Reels'],
+    ['instagram_manage_insights', 'membaca views, suka, dan komentar (biasanya perlu ditambah sendiri)'],
+    ['pages_show_list', 'menemukan Halaman yang terhubung ke Instagram'],
+    ['pages_read_engagement', 'membaca data Halaman itu'],
+  ],
+  texts: [META_USE_CASES],
+};
 window.SOCIAL_GUIDES = {
   youtube: {
     name: 'YouTube',
@@ -32,55 +74,69 @@ window.SOCIAL_GUIDES = {
   instagram: {
     name: 'Instagram',
     level: 'Sulit',
-    time: '±20–30 menit',
+    time: '±20 menit bila aplikasi Meta sudah dibuat',
     need: [
-      'Akun Instagram Professional (Bisnis atau Kreator). Ubah di aplikasi Instagram: Pengaturan → Jenis akun dan alat → Beralih ke akun profesional.',
-      'Akun Meta for Developers (login dengan Facebook)',
-      'Kantor di domain https yang bisa diakses internet (VPS). Instagram mengambil video dari URL publik, jadi localhost tidak bisa.',
+      'Aplikasi Meta yang sama dengan Facebook (lihat Panduan Facebook)',
+      'Akun Instagram Professional (Bisnis atau Kreator) untuk tiap divisi. Ubah di aplikasi Instagram: Pengaturan, Jenis akun dan alat, Beralih ke akun profesional.',
+      'Akun Instagram itu terhubung ke Halaman Facebook yang kamu kelola',
     ],
     steps: [
-      { t: 'Daftar sebagai developer Meta', d: 'Login dengan Facebook, lalu selesaikan pendaftaran (verifikasi email/nomor HP).', link: 'https://developers.facebook.com/', lt: 'Meta for Developers' },
-      { t: 'Create App', d: 'My Apps → Create App. Pilih use case yang berhubungan dengan Instagram ("Manage messaging & content on Instagram"). Tipe: Business.', link: 'https://developers.facebook.com/apps/', lt: 'Buka My Apps' },
-      { t: 'API setup with Instagram login', d: 'Di dashboard app: Instagram → API setup with Instagram login. Catat Instagram app ID dan Instagram app secret (ini berbeda dari App ID Meta di bagian atas).' },
-      { t: 'Set up Instagram business login', d: 'Di Business login settings → OAuth redirect URIs, tambahkan URI berikut:', copy: true },
-      { t: 'Izin yang dipakai', d: 'instagram_business_basic dan instagram_business_content_publish. Nama lama seperti instagram_content_publish sudah tidak dipakai untuk login Instagram.' },
-      { t: 'Tambahkan akunmu sebagai Instagram Tester', d: 'App roles → Roles → Add People → Instagram Tester, isi username Instagram. Terima undangannya di Instagram: Pengaturan → Aplikasi dan situs web → Undangan tester. Selama app berstatus Development, hanya akun tester yang bisa dihubungkan.' },
-      { t: 'Hubungkan per divisi', d: 'Tiap divisi login ke akun Instagram Professional-nya sendiri. Akun tidak harus terhubung ke Halaman Facebook.' },
+      { t: 'Hubungkan Instagram ke Halaman', d: 'Buka Halaman Facebook divisi, lalu Settings, Linked accounts, Instagram, Connect account. Login dengan akun Instagram divisi.' },
+      { t: 'Pastikan kasus penggunaan Instagram ada', d: 'Buka aplikasi Meta dan lihat daftar kasus penggunaannya. Kalau "Kelola pesan & konten di Instagram" belum dicentang saat membuat aplikasi, tambahkan sekarang. Pilih pengaturan API dengan Facebook Login, bukan Instagram Login.', link: 'https://developers.facebook.com/apps/', lt: 'Buka Aplikasi Saya' },
+      META_IG_PERMS,
+      { t: 'Daftarkan redirect URI', d: 'Di menu kiri aplikasi Meta, buka Facebook Login for Business, lalu Pengaturan (Settings). Di Valid OAuth Redirect URIs, tambahkan URI berikut. Domain Aplikasi juga harus sudah diisi; caranya ada di Panduan Facebook.', copy: true },
+      { t: 'Isi App ID dan secret di kantor', d: 'Ruang CEO, Manager Hubungan Eksternal, Mulai setup Instagram. Bila sudah diisi lewat Facebook, lewati langkah ini.' },
+      { t: 'Hubungkan per divisi', d: 'Di tab Sosmed divisi, klik Hubungkan pada Instagram, login dengan Facebook, lalu centang Halaman dan akun Instagram divisi itu. Bila ada lebih dari satu, kantor menampilkan pilihan.' },
+      { t: 'Uji dengan 1 video', d: 'Terbitkan satu video, lalu buka dari akun yang tidak punya peran di aplikasi untuk memastikan video terlihat publik.' },
     ],
     limits: [
-      'Status Development cukup untuk akun milikmu sendiri yang didaftarkan sebagai tester. Untuk akun milik orang lain, perlu App Review dan Business Verification.',
-      'Publikasi lewat API memakai URL video publik dan dibatasi jumlah post per 24 jam per akun.',
-      'Integrasi Instagram di kantor ini menyusul di fase 2. Langkah di atas sudah bisa disiapkan dari sekarang.',
+      'Reels 3 detik sampai 15 menit, maksimal 300 MB.',
+      'Jumlah postingan lewat API dibatasi per akun dalam 24 jam. Dokumentasi Meta menyebut 50 di satu bagian dan 100 di bagian lain.',
+      'Video tidak bisa ditarik dari kantor. Hapus sendiri di aplikasi Instagram.',
+      'Sampul dari Studio tidak ikut terpasang; Instagram memakai frame dari video.',
+      'Untuk akun milik orang lain, perlu App Review dan Business Verification.',
     ],
     sources: [
-      ['Meta: Instagram API with Instagram Login', 'https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login'],
-      ['Meta: Business Login for Instagram', 'https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/business-login'],
+      ['Meta: Instagram Content Publishing', 'https://developers.facebook.com/docs/instagram-platform/content-publishing/'],
+      ['Meta: Facebook Login for Business', 'https://developers.facebook.com/docs/facebook-login/facebook-login-for-business'],
     ],
   },
 
   facebook: {
     name: 'Facebook',
     level: 'Sulit',
-    time: '±20–30 menit',
+    time: '±20 menit, sekali untuk semua Halaman',
     need: [
       'Halaman Facebook (Page) untuk tiap divisi. Profil pribadi dan Grup tidak bisa diposting lewat API.',
       'Kamu admin, atau punya akses kelola konten di Halaman itu',
-      'Akun Meta for Developers. Bisa memakai app yang sama dengan Instagram.',
+      'Akun Meta for Developers (login dengan akun Facebook)',
+      'Alamat kantor https. Untuk uji lokal, http://localhost.',
     ],
     steps: [
-      { t: 'Buka atau buat app Meta', d: 'My Apps → Create App, lalu pilih use case untuk mengelola Halaman ("Manage everything on your Page"). Kalau sudah membuat app untuk Instagram, tambahkan use case ini ke app yang sama.', link: 'https://developers.facebook.com/apps/', lt: 'Buka My Apps' },
-      { t: 'Tambahkan izin Halaman', d: 'Di use case tersebut, tambahkan pages_show_list, pages_read_engagement, dan pages_manage_posts.' },
-      { t: 'Facebook Login for Business → Settings', d: 'Di Valid OAuth Redirect URIs, tambahkan URI berikut:', copy: true },
-      { t: 'Catat App ID & App secret', d: 'App settings → Basic. App secret muncul setelah klik Show.' },
-      { t: 'Hubungkan per divisi', d: 'Login dengan akun Facebook yang mengelola Halaman, lalu pilih Halaman milik divisi itu. Kantor menyimpan token Halaman, bukan token akun pribadimu.' },
+      { t: 'Daftar sebagai developer Meta', d: 'Login dengan Facebook, lalu selesaikan pendaftaran (verifikasi email atau nomor HP).', link: 'https://developers.facebook.com/', lt: 'Meta for Developers' },
+      { t: 'Buat aplikasi, tahap 1: Detail aplikasi', d: 'Di Aplikasi Saya, klik Buat Aplikasi. Isi Nama aplikasi (maksimal 30 karakter, bisa diubah nanti) dan Email kontak aplikasi yang rutin kamu periksa. Klik Berikutnya.', link: 'https://developers.facebook.com/apps/', lt: 'Buka Aplikasi Saya' },
+      { t: 'Tahap 2: Contoh penggunaan', d: 'Di Filter berdasarkan, pilih Pengelolaan konten. Centang kasus penggunaan untuk mengelola Halaman (bahasa Inggris: "Manage everything on your Page") dan "Kelola pesan & konten di Instagram". Threads, iklan, dan Messenger tidak dipakai kantor ini. Klik Berikutnya.' },
+      { t: 'Tahap 3: Bisnis', d: 'Pilih portofolio bisnis yang memuat Halaman divisimu. Portofolio yang belum terverifikasi boleh dipakai untuk Halaman sendiri. Belum punya? Klik "Buat portofolio bisnis", isi nama portofolio, nama depan, nama belakang, dan email bisnis. Klik Berikutnya.' },
+      { t: 'Tahap 4: Persyaratan', d: 'Biasanya tertulis "Tidak ada persyaratan yang diidentifikasi". Klik Berikutnya.' },
+      { t: 'Tahap 5: Gambaran umum', d: 'Periksa nama, email, dan bisnis. Di Kasus penggunaan, klik tulisan "+ kasus penggunaan" untuk memastikan Halaman dan Instagram ada di daftar. Kalau belum, klik Sebelumnya dan centang. Lalu klik Buat Aplikasi.' },
+      META_PAGE_PERMS,
+      META_IG_PERMS,
+      { t: 'Redirect URI, bagian 1: isi Pengaturan aplikasi', d: 'Di Aplikasi Saya, klik aplikasimu. Di menu kiri buka Pengaturan aplikasi, lalu Dasar. Di Domain Aplikasi, ketik domain kantor tanpa https:// dan tekan Enter (contoh: domainmu.com, berlaku juga untuk subdomainnya). Periksa Email Kontak, lalu klik Simpan perubahan di bawah halaman. URL kebijakan privasi, Penghapusan data pengguna, App icon, dan Kategori boleh menyusul; isi sebelum membuka menu Terbitkan. Abaikan bagian Threads.', link: 'https://developers.facebook.com/apps/', lt: 'Buka Aplikasi Saya', texts: [['Alamat langsung. Ganti ID_APLIKASI dengan ID aplikasi yang tampil di paling atas halaman Dasar.', 'https://developers.facebook.com/apps/ID_APLIKASI/settings/basic/']] },
+      { t: 'Redirect URI, bagian 2: daftarkan alamat kembali', d: 'Masih di menu kiri, buka Facebook Login for Business, lalu Pengaturan (Settings). Di Valid OAuth Redirect URIs, tambahkan URI berikut persis sama, lalu simpan:', copy: true },
+      { t: 'Opsional: buat Configuration', d: 'Bila Meta meminta konfigurasi, buat di Facebook Login for Business, Configurations, dengan jenis token "User access token" dan semua izin Facebook serta Instagram. Salin Configuration ID-nya.' },
+      { t: 'Catat App ID dan App secret', d: 'Kembali ke Pengaturan aplikasi, Dasar. ID aplikasi dan rahasia aplikasi ada di paling atas; klik Tampilkan untuk melihat rahasianya. Jangan memakai ID dan rahasia aplikasi Threads di bagian bawah. Tempel keduanya di Setup Facebook dan Instagram, dan jangan bagikan rahasianya.' },
+      { t: 'Hubungkan per divisi', d: 'Di tab Sosmed divisi, klik Hubungkan pada Facebook dan centang Halaman divisi itu. Kantor menyimpan token Halaman, bukan token akun pribadimu.' },
+      { t: 'Uji dengan 1 video', d: 'Terbitkan satu video, lalu buka dari akun yang tidak punya peran di aplikasi. Bila tidak terlihat, buka menu Terbitkan di aplikasi Meta. Sebelumnya lengkapi URL kebijakan privasi, Penghapusan data pengguna, dan Kategori di Pengaturan aplikasi, Dasar.' },
     ],
     limits: [
-      'Status Development cukup untuk Halaman yang kamu kelola sendiri (akun kamu admin di app). Untuk Halaman milik orang lain, perlu App Review dan Business Verification.',
-      'Integrasi Facebook di kantor ini menyusul di fase 2. Langkah di atas sudah bisa disiapkan dari sekarang.',
+      'Video dikirim sebagai Reels: vertikal 9:16, 3 sampai 90 detik, maksimal 30 per Halaman dalam 24 jam. Video mendatar atau lebih panjang ditolak sebelum diunggah.',
+      'Aplikasi berstatus Development dipakai oleh akun yang punya peran di aplikasi itu. Untuk Halaman milik orang lain, perlu App Review dan Business Verification.',
+      'Memutus akun di kantor hanya menghapus token. Cabut izin aplikasi lewat Pengaturan Facebook, Business Integrations.',
     ],
     sources: [
-      ['Meta: Publish a Video (Video API)', 'https://developers.facebook.com/docs/video-api/guides/publishing/'],
+      ['Meta: Reels Publishing API', 'https://developers.facebook.com/documentation/video-api/guides/reels-publishing'],
       ['Meta: Facebook Login for Business', 'https://developers.facebook.com/docs/facebook-login/facebook-login-for-business'],
+      ['Meta: Access Levels', 'https://developers.facebook.com/docs/graph-api/overview/access-levels'],
     ],
   },
 

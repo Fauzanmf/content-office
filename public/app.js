@@ -1482,6 +1482,7 @@
       if (info.available === false) continue;
       if (!socialReady(p)) return { kind: 'setup', platform: p, text: `Koneksi ${info.name} kantor belum disiapkan. Minta Manager Hubungan Eksternal di Ruang CEO untuk setup dulu; setelah itu akun divisi ini bisa dihubungkan.` };
       const a = acc[p] || {};
+      if (a.choose) return { kind: 'choose', platform: p, text: `Halaman untuk ${info.name} belum dipilih. Buka pengaturan sosmed divisi ini.` };
       if (!a.connected) return { kind: 'connect', platform: p, text: `Akun ${info.name} divisi ini belum dihubungkan. Video yang disetujui akan menunggu sampai akun terhubung.` };
       if (a.error) return { kind: 'connect', platform: p, text: `Akun ${info.name} perlu dihubungkan ulang: ${a.error}` };
     }
@@ -1492,6 +1493,8 @@
     if (!w) return null;
     const btn = w.kind === 'setup'
       ? el('button', { type: 'button', class: 'btn small', text: 'Temui Manager Hubungan Eksternal', onclick: () => openExternal() })
+      : w.kind === 'choose'
+      ? el('button', { type: 'button', class: 'btn small primary', text: 'Pilih Halaman', onclick: () => openSocial(d.id, { view: 'settings' }) })
       : el('a', { class: 'btn small primary', href: `/api/oauth/${w.platform}/start?division=${encodeURIComponent(d.id)}`, text: `Hubungkan ${pInfo(w.platform).name}` });
     return el('div', { class: `alert ${w.kind === 'setup' ? 'warn' : 'bad'}`, style: compact ? '' : 'margin-top:8px' }, [el('div', { text: `${w.text}` }), el('div', { class: 'row', style: 'margin-top:6px' }, [btn])]);
   }
@@ -1798,7 +1801,7 @@
 
   // Status setup aplikasi (dipakai bersama SEMUA divisi). Rahasia tidak pernah dikirim ke browser.
   function socialSetup() {
-    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {}, tiktok: {}, policy: {} };
+    return (S.social && S.social.setup) || { publicUrl: {}, youtube: {}, tiktok: {}, facebook: {}, instagram: {}, policy: {} };
   }
   function socialReady(platform) {
     if (!S.social) return false;
@@ -1824,6 +1827,8 @@
       el('b', { text: st.t }),
       el('div', { class: 'small', text: st.d }),
       st.copy ? copyNode || copyRow(() => redirectFor(id)) : null,
+      st.sub ? el('ol', { class: 'guide-sub small', type: 'a' }, st.sub.map((t) => el('li', { text: t }))) : null,
+      st.perms ? el('ul', { class: 'guide-sub small' }, st.perms.map(([name, why]) => el('li', {}, [el('code', { text: name }), ` ${why}`]))) : null,
       ...(st.texts || []).map(([label, text]) => el('div', { style: 'margin-top:8px' }, [
         el('div', { class: 'small muted', text: label }),
         el('div', { class: 'row', style: 'align-items:flex-start;gap:8px' }, [
@@ -1854,6 +1859,7 @@
     const body = guideBody(id);
     if (id === 'youtube' && S.social && !S.social.mock) body.append(el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary', text: 'Lanjut: isi Client ID', onclick: openYoutubeSetup })]));
     if (id === 'tiktok' && S.social && !S.social.mock) body.append(el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary', text: 'Lanjut: isi Client key', onclick: openTiktokSetup })]));
+    if (META_IDS.includes(id) && S.social && !S.social.mock) body.append(el('div', { class: 'row end' }, [el('button', { type: 'button', class: 'btn primary', text: 'Lanjut: isi App ID', onclick: openMetaSetup })]));
     openDialog(`Panduan setup ${g.name}`, body);
   }
 
@@ -2063,6 +2069,136 @@
       return false;
     }
   }
+  // Modal setup Meta: satu aplikasi untuk Facebook dan Instagram.
+  const META_IDS = ['facebook', 'instagram'];
+  function openMetaSetup() {
+    const st = socialSetup();
+    const meta = st.facebook || {};
+    const urlEnv = st.publicUrl.source === 'env';
+    const metaEnv = meta.source === 'env';
+    const has = meta.configured;
+    const urlIn = el('input', { type: 'url', value: st.publicUrl.value || location.origin, placeholder: 'https://kantor.domainmu.com', readonly: urlEnv ? 'readonly' : null, autocomplete: 'off', spellcheck: 'false' });
+    const secretInput = (placeholder) => el('input', { type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: has ? 'Tersimpan. Isi untuk mengganti.' : placeholder, disabled: metaEnv ? 'disabled' : null });
+    const idIn = secretInput('App ID');
+    const secIn = secretInput('App secret');
+    const cfgIn = el('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off', spellcheck: 'false', placeholder: meta.hasConfigId ? 'Tersimpan. Isi lagi bila mengganti aplikasi.' : 'Boleh dikosongkan', disabled: metaEnv ? 'disabled' : null });
+    const msg = el('p', { class: 'muted small', role: 'status' });
+    const redirects = el('div', {}, META_IDS.map((id) => {
+      const code = el('code', { style: 'flex:1' });
+      const get = () => `${(urlIn.value || '').trim().replace(/\/+$/, '') || location.origin}/api/oauth/${id}/callback`;
+      urlIn.addEventListener('input', () => (code.textContent = get()));
+      code.textContent = get();
+      return copyRow(get, code);
+    }));
+    const save = el('button', { type: 'submit', class: 'btn primary', text: 'Simpan' });
+    const form = el('form', { class: 'form setup-form', onsubmit: async (e) => {
+      e.preventDefault();
+      msg.className = 'muted small';
+      const id = idIn.value.trim();
+      const sec = secIn.value.trim();
+      const config = cfgIn.value.trim();
+      const fail = (m) => {
+        msg.className = 'error';
+        msg.textContent = m;
+      };
+      if (!metaEnv && (id || sec || config) && !(id && sec)) return fail('Isi App ID dan App secret sekaligus.');
+      if (!metaEnv && !has && !id) return fail('App ID dan App secret wajib diisi.');
+      save.disabled = true;
+      msg.textContent = 'Menyimpan.';
+      try {
+        let r = null;
+        if (!urlEnv && urlIn.value.trim() !== (st.publicUrl.value || '')) r = await api('/api/social/setup/public-url', { method: 'PUT', body: { url: urlIn.value } });
+        if (!metaEnv && id) r = await api('/api/social/setup/meta', { method: 'PUT', body: { appId: id, appSecret: sec, configId: config } });
+        idIn.value = '';
+        secIn.value = '';
+        cfgIn.value = '';
+        if (r) S.social = r;
+        closeDialog();
+        renderSocial();
+        $('extMsg').textContent = 'Setup Meta tersimpan. Manajer Sosmed tiap divisi tinggal menghubungkan Halaman Facebook atau akun Instagram-nya.';
+      } catch (err) {
+        fail(err.message);
+      } finally {
+        save.disabled = false;
+      }
+    } }, [
+      el('div', { class: 'muted small', text: 'Satu aplikasi Meta milikmu dipakai untuk Facebook dan Instagram, di semua divisi. Akun Instagram harus Professional dan terhubung ke Halaman Facebook.' }),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '1. Alamat kantor ini' }),
+        el('label', {}, [el('span', { class: 'muted small', text: urlEnv ? 'Diatur dari .env (PUBLIC_URL).' : 'Alamat yang kamu pakai untuk membuka kantor. https wajib, kecuali localhost.' }), urlIn]),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '2. Buat aplikasi di Meta for Developers' }),
+        el('div', { class: 'small', text: 'Daftarkan kedua redirect URI ini di Facebook Login for Business:' }),
+        redirects,
+        el('details', { class: 'guide-toggle', open: has ? null : 'open' }, [el('summary', { text: 'Panduan langkah demi langkah' }), guideSteps('facebook', el('div', { class: 'muted small', text: 'Pakai redirect URI di atas.' }))]),
+      ]),
+      el('div', { class: 'setup-step' }, [
+        el('b', { text: '3. Tempel App ID dan secret' }),
+        metaEnv ? el('div', { class: 'muted small', text: 'Diatur dari .env (META_APP_ID dan META_APP_SECRET).' }) : null,
+        el('label', {}, [el('span', { text: 'App ID' }), idIn]),
+        el('label', {}, [el('span', { text: 'App secret' }), secIn]),
+        el('label', {}, [el('span', { text: 'Configuration ID (opsional)' }), cfgIn]),
+        el('div', { class: 'muted small', text: 'Disimpan terenkripsi di server dan tidak pernah ditampilkan lagi. Mengganti aplikasi membuat akun yang sudah terhubung perlu dihubungkan ulang.' }),
+      ]),
+      msg,
+      el('div', { class: 'row end' }, [
+        canResetMeta() ? el('button', { type: 'button', class: 'btn quiet danger', text: 'Reset setup', onclick: async () => {
+          if (await resetMetaSetup((m) => { msg.className = 'error'; msg.textContent = m; })) closeDialog();
+        } }) : null,
+        save,
+      ]),
+    ]);
+    openDialog('Setup Facebook dan Instagram', form);
+  }
+  function canResetMeta() {
+    const meta = socialSetup().facebook || {};
+    if (meta.source === 'env') return false;
+    return meta.source === 'app' || S.divisions.some((d) => META_IDS.some((p) => d.social && d.social.accounts && d.social.accounts[p] && d.social.accounts[p].connected));
+  }
+  async function resetMetaSetup(showError) {
+    if (!confirm('Reset setup Meta?\n\nSemua Halaman Facebook dan akun Instagram divisi diputus (statistiknya dihapus), lalu App ID dan secret dihapus. Alamat kantor dan tautan kebijakan tetap.')) return false;
+    try {
+      const r = await api('/api/social/setup/meta/reset', { method: 'POST' });
+      S.social = r;
+      renderSocial();
+      $('extMsg').textContent = `Setup Meta direset${r.disconnected ? `, ${r.disconnected} akun divisi diputus` : ''}. Setup bisa dimulai lagi kapan saja.`;
+      return true;
+    } catch (err) {
+      showError(err.message);
+      return false;
+    }
+  }
+  // Login Meta membawa beberapa Halaman: pengguna memilih satu untuk divisi ini.
+  // Pilihan yang sudah dicentang diingat, supaya tidak hilang saat baris dibangun ulang oleh pembaruan realtime.
+  const pagePick = new Map(); // "divisi:platform" -> ID Halaman
+  function pageChooser(p, d, a) {
+    const noun = p.id === 'instagram' ? 'akun Instagram' : 'Halaman';
+    const key = `${d.id}:${p.id}`;
+    const radios = a.choose.map((c) => el('input', { type: 'radio', name: `page-${p.id}`, value: c.id, checked: pagePick.get(key) === c.id ? '' : undefined, onchange: () => pagePick.set(key, c.id) }));
+    const msg = el('div', { class: 'small error', role: 'status' });
+    const use = el('button', { type: 'button', class: 'btn small primary', text: `Pakai ${noun} ini`, onclick: async () => {
+      const picked = radios.find((r) => r.checked);
+      if (!picked) return (msg.textContent = `Pilih satu ${noun} dulu.`);
+      use.disabled = true;
+      try {
+        await api(`/api/divisions/${d.id}/social/${p.id}/page`, { method: 'POST', body: { pageId: picked.value } });
+        $('socMsg').textContent = `Akun ${p.name} terhubung.`;
+      } catch (err) {
+        msg.textContent = err.message;
+        use.disabled = false;
+      }
+    } });
+    return [
+      el('fieldset', { class: 'choose' }, [
+        el('legend', { class: 'small', text: `Pilih ${noun} untuk divisi ${d.name}` }),
+        ...a.choose.map((c, i) => el('label', { class: 'check' }, [radios[i], ` ${c.name}${c.detail ? ` · ${c.detail}` : ''}`])),
+      ]),
+      msg,
+      el('div', { class: 'acc-btns' }, [use, el('a', { class: 'btn small ghost', href: `/api/oauth/${p.id}/start?division=${encodeURIComponent(d.id)}`, text: 'Login ulang' })]),
+    ];
+  }
+
   // Syarat YouTube API: pengguna menyetujui Ketentuan YouTube dan kebijakan privasi sebelum menghubungkan.
   function consentNote() {
     const pol = socialSetup().policy || {};
@@ -2135,6 +2271,7 @@
   function platState(p, a, ready, targeted) {
     if (!p.available) return { label: 'Segera hadir', summary: `Fase ${p.phase}` };
     if (a.error) return { label: 'Gagal', tone: 'error', summary: a.error, need: true };
+    if (a.choose) return { label: 'Pilih Halaman', tone: 'queued', summary: 'Login berhasil, satu Halaman belum dipilih', need: true };
     if (a.connected) return { label: 'Terhubung', tone: 'done', summary: `${a.name || a.accountId}${targeted ? '' : ' · bukan tujuan unggah'}`, done: true };
     if (!ready) return { label: 'Menunggu setup kantor', summary: 'Setup aplikasi dikerjakan di Ruang CEO', need: targeted };
     return { label: 'Belum terhubung', summary: targeted ? 'Tujuan unggah, akun belum dihubungkan' : 'Belum jadi tujuan unggah', need: targeted };
@@ -2142,10 +2279,13 @@
   const QUOTA_NOTE = {
     youtube: 'Hari mengikuti zona waktu Pasifik. Batas harian mengikuti kuota proyek Google Cloud.',
     tiktok: 'Hari mengikuti UTC. Batas harian ditentukan TikTok.',
+    facebook: 'Meta membatasi 30 Reels per Halaman dalam 24 jam.',
+    instagram: 'Meta membatasi jumlah postingan API per akun dalam 24 jam (50 sampai 100).',
   };
   // Isi dinamis satu platform di detail divisi: status akun dan tombol hubungkan/putuskan.
   function accSlot(p, d, a, ready) {
     if (!p.available) return [hint('Belum tersedia. Persiapan aplikasinya ada di Ruang CEO.')];
+    if (a.choose && ready) return pageChooser(p, d, a);
     const out = [];
     if (a.connected) {
       out.push(kv([
@@ -2162,12 +2302,13 @@
       out.push(hint(`Aplikasi ${p.name} kantor belum disetup. Setup sekali di Ruang CEO berlaku untuk semua divisi.`));
       btns.push(el('button', { type: 'button', class: 'btn small primary', text: 'Buka setup di Ruang CEO', onclick: () => openExternal() }));
     } else if (!a.connected || a.error) {
-      out.push(hint(p.id === 'youtube' ? 'Login ke akun Google pemilik kanal. Kalau ada beberapa kanal, Google menanyakan yang dipakai.' : p.id === 'tiktok' ? 'Login ke akun TikTok milik divisi ini dan setujui izin yang diminta.' : `Login ke akun ${p.name} milik divisi ini.`));
+      out.push(hint(p.id === 'youtube' ? 'Login ke akun Google pemilik kanal. Kalau ada beberapa kanal, Google menanyakan yang dipakai.' : p.id === 'tiktok' ? 'Login ke akun TikTok milik divisi ini dan setujui izin yang diminta.' : p.id === 'facebook' ? 'Login dengan akun Facebook yang mengelola Halaman divisi ini, lalu centang Halamannya.' : p.id === 'instagram' ? 'Login dengan Facebook, lalu centang Halaman yang terhubung ke akun Instagram divisi ini.' : `Login ke akun ${p.name} milik divisi ini.`));
       btns.push(el('a', { class: 'btn small primary', href: `/api/oauth/${p.id}/start?division=${encodeURIComponent(d.id)}`, text: a.connected ? 'Hubungkan ulang' : 'Hubungkan' }));
       if (p.id === 'youtube') out.push(el('details', { class: 'more' }, [el('summary', { text: 'Izin dan cara mencabut akses' }), consentNote()]));
     }
     if (a.connected) btns.push(el('button', { type: 'button', class: 'btn small quiet danger push', text: 'Putuskan', onclick: async () => {
-      if (!confirm(`Putuskan akun ${p.name} dari divisi ${d.name}? Akses aplikasi di akun itu juga dicabut.`)) return;
+      const after = META_IDS.includes(p.id) ? 'Token di kantor dihapus. Izin aplikasi di Facebook tetap ada; cabut lewat Pengaturan Facebook, Business Integrations.' : 'Akses aplikasi di akun itu juga dicabut.';
+      if (!confirm(`Putuskan akun ${p.name} dari divisi ${d.name}? ${after}`)) return;
       try {
         await api(`/api/divisions/${d.id}/social/${p.id}`, { method: 'DELETE' });
         $('socMsg').textContent = `Akun ${p.name} diputuskan.`;
@@ -2228,6 +2369,8 @@
         el('label', {}, ['Privasi saat langsung tayang', ttVis]),
         hint('Sebelum aplikasi lolos audit TikTok, hanya "Hanya saya" yang diterima.', 'Akun tujuan juga harus privat. Pilihan yang tidak tersedia untuk akun jatuh ke "Hanya saya".'),
       ],
+      facebook: () => [hint('Video dikirim sebagai Reels publik: vertikal 9:16, 3 sampai 90 detik.', 'Label konten buatan AI mengikuti centang "Tandai sebagai konten buatan AI" di opsi YouTube.')],
+      instagram: () => [hint('Video dikirim sebagai Reels, 3 detik sampai 15 menit, maksimal 300 MB.', 'Label konten buatan AI mengikuti centang "Tandai sebagai konten buatan AI" di opsi YouTube. Penarikan video dilakukan manual di aplikasi Instagram.')],
     };
 
     const rows = new Map();
@@ -2307,18 +2450,19 @@
     const ready = socialReady('youtube');
     const ttReady = socialReady('tiktok');
     const waitingDivs = S.divisions.filter((d) => { const w = connectionIssue(d); return w && w.kind === 'setup'; }).length;
-    const sig = JSON.stringify([mock, ready, ttReady, waitingDivs]);
+    const metaReady = socialReady('facebook');
+    const sig = JSON.stringify([mock, ready, ttReady, metaReady, waitingDivs]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    const readyNames = [ready && 'YouTube', ttReady && 'TikTok'].filter(Boolean);
-    const allReady = ready && ttReady;
+    const readyNames = [ready && 'YouTube', metaReady && 'Facebook', metaReady && 'Instagram', ttReady && 'TikTok'].filter(Boolean);
+    const allReady = ready && ttReady && metaReady;
     box.replaceChildren(
       el('div', { class: 'item', onclick: openExternal }, [
         el('div', { class: 'item-head' }, [
                     el('span', { class: 'item-title', text: 'Manager Hubungan Eksternal' }),
-          el('span', { class: `pill ${mock ? '' : allReady ? 'done' : readyNames.length ? 'queued' : 'error'}`, text: mock ? 'mode simulasi' : allReady ? 'YouTube dan TikTok siap' : readyNames.length ? `${readyNames[0]} siap` : 'Belum disetup' }),
+          el('span', { class: `pill ${mock ? '' : allReady ? 'done' : readyNames.length ? 'queued' : 'error'}`, text: mock ? 'mode simulasi' : allReady ? 'Semua platform siap' : readyNames.length ? `${readyNames.length} platform siap` : 'Belum disetup' }),
         ]),
-        el('div', { class: 'item-sub', text: mock ? 'Koneksi tiruan: tidak perlu setup apa pun.' : allReady ? 'Koneksi aplikasi siap. Tiap divisi tinggal menghubungkan akunnya lewat Manajer Sosmed.' : `Setup koneksi sekali di sini: alamat kantor, lalu Client ID Google (YouTube) dan Client key TikTok.${waitingDivs ? ` ${waitingDivs} divisi sedang menunggu.` : ''}` }),
+        el('div', { class: 'item-sub', text: mock ? 'Koneksi tiruan: tidak perlu setup apa pun.' : allReady ? 'Koneksi aplikasi siap. Tiap divisi tinggal menghubungkan akunnya lewat Manajer Sosmed.' : `Setup koneksi sekali di sini: alamat kantor, lalu aplikasi milikmu untuk YouTube, Facebook dan Instagram, atau TikTok.${waitingDivs ? ` ${waitingDivs} divisi sedang menunggu.` : ''}` }),
       ]),
     );
   }
@@ -2349,6 +2493,8 @@
 
     const SETUP = {
       youtube: { open: openYoutubeSetup, reset: resetYoutubeSetup, canReset: canResetYoutube, what: 'Client Google', need: 'Perlu Client ID dan secret dari proyek Google Cloud milikmu (±10 menit, sekali saja)' },
+      facebook: { open: openMetaSetup, reset: resetMetaSetup, canReset: canResetMeta, what: 'Aplikasi Meta', need: 'Perlu App ID dan secret dari Meta for Developers. Satu aplikasi untuk Facebook dan Instagram' },
+      instagram: { open: openMetaSetup, reset: resetMetaSetup, canReset: canResetMeta, what: 'Aplikasi Meta', need: 'Perlu App ID dan secret dari Meta for Developers. Satu aplikasi untuk Facebook dan Instagram' },
       tiktok: { open: openTiktokSetup, reset: resetTiktokSetup, canReset: canResetTiktok, what: 'Aplikasi TikTok', need: 'Perlu Client key dan secret dari TikTok for Developers. Review TikTok memakan waktu, mulai lebih awal' },
     };
     const platRows = platformsInfo().map((p) => {
@@ -3206,7 +3352,8 @@
     const divId = q.get('division');
     const status = q.get('sosmed');
     const tail = status === 'connected' && divOf(divId) ? (n => (n ? ` ${n} video yang sudah ada belum diterbitkan ke ${pInfo(q.get('platform')).name}. Lihat di tab Antrean.` : ''))(extendCandidates(divOf(divId), q.get('platform')).length) : '';
-    const msg = status === 'connected' ? `Akun ${pInfo(q.get('platform')).name} terhubung.${tail}` : status === 'error' ? `Gagal menghubungkan akun: ${q.get('msg') || 'tidak diketahui'}` : '';
+    const acc = divOf(divId) && ((divOf(divId).social || {}).accounts || {})[q.get('platform')];
+    const msg = status === 'connected' && acc && acc.choose ? `Login ${pInfo(q.get('platform')).name} berhasil. Pilih Halaman untuk divisi ini.` : status === 'connected' ? `Akun ${pInfo(q.get('platform')).name} terhubung.${tail}` : status === 'error' ? `Gagal menghubungkan akun: ${q.get('msg') || 'tidak diketahui'}` : '';
     history.replaceState(null, '', '/');
     openSocial(divOf(divId) ? divId : null, { view: status ? 'settings' : 'queue', msg });
   }
