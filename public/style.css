@@ -323,6 +323,15 @@ canvas.chart { width: 100%; height: 80px; border-radius: 8px; border: 1px solid 
 .srow { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
 .srow .check { align-items: flex-start; }
 .srow select, .srow input[type="text"] { width: 100%; }
+.srow-title { font-size: 13px; overflow-wrap: anywhere; }
+.srow .check > span { min-width: 0; overflow-wrap: anywhere; }
+.syncrow { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.syncrow .grow { flex: 1; min-width: 0; }
+.syncrow .btn { flex: 0 0 auto; }
+.srow .btn, .syncrow .btn, .syncfoot .btn { min-height: 32px; }
+.fold[data-k="sync"] { margin: 10px 0; }
+/* daftar kanal bisa ratusan baris: tombol terapkan selalu terlihat */
+.syncfoot { position: sticky; bottom: 0; padding: 10px 0; background: var(--panel); border-top: 1px solid var(--line); }
 .wlist { display: flex; flex-direction: column; gap: 2px; }
 .wlist .check { flex-direction: row; align-items: flex-start; gap: 8px; min-height: 32px; padding: 6px 0; color: var(--text); }
 .wlist .check input { margin-top: 1px; }
