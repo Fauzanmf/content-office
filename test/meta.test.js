@@ -194,8 +194,25 @@ test('Instagram: wadah, unggah, tunggu FINISHED, terbitkan', async () => {
 test('Instagram: wadah yang sudah terbit tidak diterbitkan dua kali', async () => {
   const { adapter, calls } = make('instagram', [[/GET .*\/c1\?/, { status_code: 'PUBLISHED' }]]);
   const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume(JSON.stringify({ c: 'c1', stage: 'uploaded' })) });
-  assert.deepEqual(out, { postId: 'c1', url: null, noStats: true });
+  assert.equal(out.postId, 'c1');
+  assert.equal(out.url, null);
+  assert.equal(out.noStats, true);
+  assert.match(out.warnings[0], /tidak memberi ID postingannya/, 'alasan tanpa tautan dan statistik ikut dikirim');
   assert.equal(calls.length, 1);
+});
+
+test('Instagram: tautan gagal diambil tidak membatalkan posting, tetapi dicatat sebagai peringatan', async () => {
+  const { adapter } = make('instagram', [
+    [/POST .*\/901\/media_publish/, { id: '7002' }],
+    [/GET .*\/c9\?/, { status_code: 'FINISHED' }],
+    [/GET .*\/7002\?/, () => json({ error: { code: 10, message: 'izin tautan kurang' } }, 400)],
+  ]);
+  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume(JSON.stringify({ c: 'c9', stage: 'uploaded' })) });
+  assert.equal(out.postId, '7002');
+  assert.equal(out.url, null);
+  assert.equal(out.warnings.length, 1);
+  assert.match(out.warnings[0], /Tautan postingan tidak didapat/);
+  assert.match(out.warnings[0], /izin tautan kurang/);
 });
 
 test('alamat unggah di luar host Meta ditolak sebelum token dikirim', async () => {

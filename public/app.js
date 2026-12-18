@@ -1251,6 +1251,49 @@
   const republishBtn = (j, platforms, msgId, text = 'Unggah ulang') => hasVideo(j) &&
     el('button', { class: 'btn small', text, title: 'Diunggah sekarang, hanya karena Anda menekan tombol ini', onclick: () => confirm(`Unggah ulang video ini${platforms ? ` ke ${platforms.map((p) => pInfo(p).name).join(', ')}` : ''} sekarang? Ini membuat postingan baru.`) && pubAction(j, 'republish', platforms ? { platforms } : {}, 'Mulai diunggah ulang.', msgId) });
 
+  // ---- Catatan sosmed per kanal: masalah yang tidak menghalangi video tayang ----
+  const NOTE_LABEL = { stats: 'Statistik', publish: 'Postingan' };
+  const hasThumbFile = (j) => (j.files || []).some((f) => f.name === 'thumbnail-final.jpg' && f.size > 0);
+  // Daftar catatan satu kanal. Thumbnail yang gagal juga termasuk, karena videonya tetap tayang.
+  const targetIssues = (t) => [
+    ...(t.thumbnail && t.thumbnail.status === 'failed' ? [['Thumbnail', t.thumbnail.error || 'belum terpasang', 0]] : []),
+    ...Object.entries(t.notes || {}).map(([k, n]) => [NOTE_LABEL[k] || 'Catatan', n.text, n.at]),
+  ];
+  // Kanal yang punya catatan, untuk penanda di kartu rak.
+  const notedPlatforms = (j) => (j.publish ? Object.entries(j.publish.targets).filter(([, t]) => t.status === 'done' && targetIssues(t).length).map(([p]) => pInfo(p).name) : []);
+  function thumbBtn(j, p, msgId) {
+    const t = j.publish && j.publish.targets[p];
+    if (!t || t.status !== 'done' || !t.postId || t.draft || !pInfo(p).canThumbnail || !hasThumbFile(j)) return null;
+    const name = pInfo(p).name;
+    return el('button', { type: 'button', class: 'btn small', text: 'Pasang ulang thumbnail', title: `Kirim thumbnail-final.jpg ke postingan ${name} ini`, onclick: async (e) => {
+      const b = e.currentTarget;
+      b.disabled = true;
+      b.textContent = 'Memasang thumbnail…';
+      try {
+        const nj = await api(`/api/jobs/${j.id}/publish/thumbnail`, { method: 'POST', body: { platform: p } });
+        S.jobs.set(nj.id, nj);
+        const th = nj.publish.targets[p].thumbnail || {};
+        $(msgId).textContent = th.status === 'set' ? `Thumbnail terpasang di ${name}.` : `Thumbnail belum terpasang di ${name}. Alasannya ada di kartu ${name}.`;
+        renderSocial();
+      } catch (err) {
+        $(msgId).textContent = `Gagal: ${err.message}`;
+        b.disabled = false;
+        b.textContent = 'Pasang ulang thumbnail';
+      }
+    } });
+  }
+  // Keadaan thumbnail, catatan dari sosmed, dan tombol pasang ulang untuk satu kanal yang sudah tayang.
+  function targetNotes(j, p, t, msgId) {
+    if (t.status !== 'done') return [];
+    const issues = targetIssues(t);
+    const btn = thumbBtn(j, p, msgId);
+    return [
+      t.thumbnail && t.thumbnail.status === 'set' ? el('div', { class: 'muted small', text: 'Thumbnail kustom terpasang.' }) : null,
+      issues.length ? el('ul', { class: 'pnotes', 'aria-label': `Catatan dari ${pInfo(p).name}` }, issues.map(([label, text, at]) => el('li', {}, [el('b', { text: `${label}: ` }), text, at ? el('span', { class: 'muted', text: ` (sejak ${fmtTime(at)})` }) : null]))) : null,
+      btn ? el('div', { class: 'actionbar' }, [btn]) : null,
+    ];
+  }
+
   // ---- Tandai video yang sudah tayang dari kanal. Tidak ada yang diunggah. ----
   // Kanal tujuan divisi yang akunnya sehat dan daftar videonya bisa dibaca.
   const syncPlatforms = (d) => {
@@ -1953,16 +1996,15 @@
           t.url ? el('a', { class: 'btn small ghost', href: t.url, target: '_blank', rel: 'noopener noreferrer', text: 'Buka postingan' }) : null,
         ]),
         t.status === 'done' && t.draft ? el('div', { class: 'muted small', text: `Video ada di kotak masuk aplikasi ${pInfo(p).name}. Tayangkan dari sana; caption tidak ikut terkirim, salin dari bagian Caption di bawah.` }) : null,
-        t.status === 'done' && !t.draft && t.noStats && !t.url ? el('div', { class: 'muted small', text: 'Tayang sebagai privat, jadi belum ada tautan dan statistik.' }) : null,
+        t.status === 'done' && !t.draft && t.noStats && !t.url && !(t.notes && t.notes.publish) ? el('div', { class: 'muted small', text: 'Tayang sebagai privat, jadi belum ada tautan dan statistik.' }) : null,
         t.status === 'withdrawn' ? el('div', { class: 'muted small', text: `Ditarik ${fmtTime(t.withdrawnAt || 0)}.${t.withdrawnManual ? ` Hanya ditandai di sini; hapus videonya sendiri di aplikasi ${pInfo(p).name}.` : ' Postingan sudah dihapus dari kanal.'} Tidak diunggah otomatis lagi.` }) : null,
         t.status === 'withdrawn' && Object.keys(pub.meta || {}).length && hasVideo(j) ? el('div', { class: 'row' }, [republishBtn(j, [p], 'socMsg', `Unggah ulang ke ${pInfo(p).name}`)]) : null,
         t.status === 'uploading' ? el('div', { class: 'bar' }, [el('div', { class: 'fill', style: `width:${Math.round((t.progress || 0) * 100)}%` })]) : null,
         t.error ? el('div', { class: 'small error', text: t.error }) : null,
-        t.thumbnail && t.thumbnail.status === 'set' ? el('div', { class: 'muted small', text: 'Thumbnail kustom terpasang.' }) : null,
-        t.thumbnail && t.thumbnail.status === 'failed' ? el('div', { class: 'muted small', text: `Video tayang, tetapi thumbnail kustom belum terpasang: ${t.thumbnail.error}` }) : null,
         t.status === 'error' && t.nextTryAt ? el('div', { class: 'muted small', text: `Percobaan ${t.attempts} gagal; dicoba lagi ${fmtTime(t.nextTryAt)}.` }) : null,
         t.status === 'done' && !t.noStats ? el('div', { class: 'facts' }, [el('span', {}, [el('b', { text: fmtViews(s.views) }), ' views']), el('span', {}, [el('b', { text: fmtViews(s.likes) }), ' suka']), el('span', {}, [el('b', { text: fmtViews(s.comments) }), ' komentar']), el('span', { text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' })]) : null,
         t.status === 'done' && !t.noStats ? sparkline(s.history) : null,
+        ...targetNotes(j, p, t, 'socMsg'),
       ]);
     });
     // Edit caption (sebelum upload dimulai)
@@ -2928,7 +2970,7 @@
       (f === 'work' && ['queued', 'running'].includes(j.status)) ||
       (j.publish && j.publish.targets[f] && j.publish.targets[f].status === 'done');
     const list = all.filter(match);
-    const sig = JSON.stringify([d.id, f, list.map((j) => [j.id, j.status, j.qc, titleOf(j), j.publish && j.publish.status, viewsOf(j), j.publish && Object.keys(j.publish.targets), (j.files || []).find((x) => x.name === 'thumbnail.jpg')?.mtime]), all.length, syncPlatforms(d).map((p) => [p, syncMissing(d, p)])]);
+    const sig = JSON.stringify([d.id, f, list.map((j) => [j.id, j.status, j.qc, titleOf(j), j.publish && j.publish.status, viewsOf(j), j.publish && Object.keys(j.publish.targets), (j.files || []).find((x) => x.name === 'thumbnail.jpg')?.mtime, notedPlatforms(j)]), all.length, syncPlatforms(d).map((p) => [p, syncMissing(d, p)])]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     const count = (fn) => all.filter(fn).length;
@@ -2965,6 +3007,7 @@
                 ...(j.publish ? Object.keys(j.publish.targets).map((p) => el('span', { class: `badge-p ${j.publish.targets[p].status}`, title: `${pInfo(p).name}: ${TARGET_LABEL[j.publish.targets[p].status] || ''}`, text: `${pInfo(p).name} ${fmtViews((j.publish.stats[p] || {}).views)}` })) : []),
               ]),
               el('div', { class: 'muted small', text: j.publish && j.publish.publishedAt ? `Tayang ${fmtAt(j.publish.publishedAt, d)}` : `Dibuat ${fmtTime(j.createdAt)}${j.revisions ? ` · ${j.revisions}× revisi` : ''}` }),
+              notedPlatforms(j).length ? el('div', { class: 'gnote small', text: `Ada catatan dari ${notedPlatforms(j).join(', ')}` }) : null,
             ]);
           }))
         : el('div', { class: 'empty', text: all.length ? 'Tidak ada video untuk filter ini.' : `Rak masih kosong. Video yang selesai diproduksi akan tersimpan di sini. ${syncPlatforms(d).length ? 'Video yang sudah tayang di sosmed bisa diambil lewat Cocokkan dengan kanal.' : 'Untuk mengambil video yang sudah tayang, hubungkan akun sosmed divisi ini dulu di menu Sosmed.'}` }),
@@ -3060,6 +3103,7 @@
                 el('span', { class: 'muted', text: s.updatedAt ? `diperbarui ${fmtTime(s.updatedAt)}` : 'menunggu statistik pertama' }),
               ]),
               sparkline(s.history),
+              ...targetNotes(j, p, t, 'shelfMsg'),
             ]);
           }),
         ]

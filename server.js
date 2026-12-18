@@ -175,7 +175,7 @@ function socialInfo() {
     secrets: secrets.available,
     publicUrl: cfg.publicUrl || null,
     setup: appSetup.info(),
-    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured), canWithdraw: !!(adapters[p.id] && typeof adapters[p.id].remove === 'function'), canSync: !!(adapters[p.id] && typeof adapters[p.id].listPosts === 'function') })),
+    platforms: PLATFORMS.map((p) => ({ ...p, available: !!adapters[p.id], configured: !!(adapters[p.id] && adapters[p.id].configured), canWithdraw: !!(adapters[p.id] && typeof adapters[p.id].remove === 'function'), canSync: !!(adapters[p.id] && typeof adapters[p.id].listPosts === 'function'), canThumbnail: !!(adapters[p.id] && typeof adapters[p.id].setThumbnail === 'function') })),
     uploading: [...publisher.active],
   };
 }
@@ -560,7 +560,7 @@ async function handle(req, res) {
     }
     const qm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish$/);
     if (qm && req.method === 'POST') return send(res, 200, publicJob(publisher.enqueue(qm[1])));
-    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(now|cancel|requeue|unqueue|assign|retry|meta|withdraw|republish)$/);
+    const pm = p.match(/^\/api\/jobs\/([a-f0-9]+)\/publish\/(now|cancel|requeue|unqueue|assign|retry|meta|withdraw|republish|thumbnail)$/);
     if (pm) {
       const b = await readJson(req);
       const [, id, act] = pm;
@@ -576,6 +576,10 @@ async function handle(req, res) {
       else if (act === 'assign') job = publisher.assign(id, String(b.queueId || ''));
       else if (act === 'retry') job = publisher.retry(id, PLATFORM_IDS.includes(b.platform) ? b.platform : undefined);
       else if (act === 'republish') job = publisher.republish(id, b.platforms === 'all' || b.platforms === undefined ? 'all' : [].concat(b.platforms).filter((x) => PLATFORM_IDS.includes(x)));
+      else if (act === 'thumbnail') {
+        if (!PLATFORM_IDS.includes(b.platform)) return send(res, 400, { error: 'Platform tidak dikenal' });
+        job = await publisher.reapplyThumbnail(id, b.platform);
+      }
       else if (act === 'withdraw') {
         // Aksi merusak: klien wajib mengirim confirm:true setelah dua langkah konfirmasi di layar.
         if (b.confirm !== true) return send(res, 400, { error: 'Penarikan belum dikonfirmasi' });

@@ -7,7 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const EventEmitter = require('events');
 
-const { backoffMs, parsePublikasiMd, zonedTime, Publisher, ensureSocial, validateQueues, openSessions, nextSessionStart, estimate, finishedDateQueues } = require('../lib/publisher');
+const { backoffMs, parsePublikasiMd, zonedTime, Publisher, ensureSocial, validateQueues, openSessions, nextSessionStart, estimate, finishedDateQueues, publicPublish } = require('../lib/publisher');
 const { Secrets } = require('../lib/secrets');
 const { createMockAdapter } = require('../lib/social/mock');
 const Store = require('../lib/store');
@@ -569,6 +569,108 @@ test('thumbnail gagal dipasang: video tetap tayang dan kegagalan tercatat', asyn
   assert.equal(j.publish.targets.youtube.status, 'done');
   assert.equal(j.publish.targets.youtube.thumbnail.status, 'failed');
   assert.match(j.publish.targets.youtube.thumbnail.error, /403/);
+});
+
+test('pasang ulang thumbnail: berhasil setelah kanal diverifikasi, dan menolak keadaan yang tidak bisa', async () => {
+  const { pub, mkDiv, mkJob, connect, until } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  let allowed = false;
+  const asked = [];
+  pub.adapters.youtube.setThumbnail = async (o) => {
+    asked.push(o.postId);
+    if (!allowed) throw new Error('YouTube thumbnails.set: 403 forbidden');
+    return { ok: true };
+  };
+  const j = mkJob(A, 'Sebelum verifikasi');
+  fs.writeFileSync(path.join(j.dir, 'thumbnail-final.jpg'), JPEG);
+  pub.onQcReady(j);
+  await until(() => j.publish.status === 'published');
+  const t = j.publish.targets.youtube;
+  assert.equal(t.thumbnail.status, 'failed');
+
+  allowed = true;
+  await pub.reapplyThumbnail(j.id, 'youtube');
+  assert.equal(t.thumbnail.status, 'set');
+  assert.deepEqual(asked, [t.postId, t.postId], 'dikirim ke postingan yang sama, tanpa unggah ulang video');
+  assert.equal(t.status, 'done');
+
+  // Gagal lagi tidak melempar: alasannya tercatat di kanal itu.
+  allowed = false;
+  await pub.reapplyThumbnail(j.id, 'youtube');
+  assert.equal(t.thumbnail.status, 'failed');
+
+  await assert.rejects(pub.reapplyThumbnail(j.id, 'tiktok'), (e) => e.status === 409);
+  fs.unlinkSync(path.join(j.dir, 'thumbnail-final.jpg'));
+  await assert.rejects(pub.reapplyThumbnail(j.id, 'youtube'), (e) => e.status === 409 && /thumbnail-final\.jpg/.test(e.message));
+
+  const k = mkJob(A, 'Belum tayang');
+  fs.writeFileSync(path.join(k.dir, 'thumbnail-final.jpg'), JPEG);
+  pub.enqueue(k.id);
+  k.publish.targets.youtube.status = 'pending';
+  await assert.rejects(pub.reapplyThumbnail(k.id, 'youtube'), (e) => e.status === 409 && /belum tayang/.test(e.message));
+});
+
+test('pasang ulang thumbnail ditolak bila akun yang terhubung bukan tempat video tayang', async () => {
+  const { pub, mkDiv, mkJob, connect, until, secrets } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const j = mkJob(A, 'Pindah akun');
+  fs.writeFileSync(path.join(j.dir, 'thumbnail-final.jpg'), JPEG);
+  pub.onQcReady(j);
+  await until(() => j.publish.status === 'published');
+  const other = await pub.adapters.youtube.exchangeCode({ code: 'mock-lain' });
+  secrets.save(A.id, 'youtube', other);
+  await assert.rejects(pub.reapplyThumbnail(j.id, 'youtube'), (e) => e.status === 409 && /bukan tempat video ini tayang/.test(e.message));
+});
+
+test('catatan sosmed: statistik yang hilang berturut-turut dicatat di video, lalu hilang saat pulih', async () => {
+  const { pub, mkDiv, mkJob, connect, until } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const j = mkJob(A, 'Statistik bermasalah');
+  pub.onQcReady(j);
+  await until(() => j.publish.status === 'published');
+  const t = j.publish.targets.youtube;
+  let mode = 'missing';
+  pub.adapters.youtube.fetchStats = async ({ postIds }) => {
+    if (mode === 'error') throw Object.assign(new Error('YouTube videos.list: 500 backendError'), { retryable: true });
+    if (mode === 'missing') return {};
+    return Object.fromEntries(postIds.map((id) => [id, { views: 5, likes: 1, comments: 0 }]));
+  };
+  await pub.statsTick(true);
+  assert.equal(t.notes, undefined, 'gagal sekali belum dicatat');
+  await pub.statsTick(true);
+  assert.match(t.notes.stats.text, /tidak bisa diambil/);
+  mode = 'error';
+  await pub.statsTick(true);
+  assert.match(t.notes.stats.text, /500 backendError/, 'pesan dari platform ikut ditampilkan');
+  mode = 'ok';
+  await pub.statsTick(true);
+  assert.equal(t.notes, undefined, 'catatan dihapus begitu statistik kembali');
+  assert.equal(j.publish.stats.youtube.views, 5);
+  assert.equal(publicPublish(j.publish).targets.youtube.statsMiss, undefined, 'penghitung internal tidak dikirim ke UI');
+});
+
+test('catatan sosmed: peringatan dari adaptor saat tayang disimpan di kanal itu, dan hilang saat diunggah ulang', async () => {
+  const { pub, mkDiv, mkJob, connect, until } = setup();
+  const A = mkDiv('Sains');
+  await connect(A);
+  const adapter = pub.adapters.youtube;
+  const realPublish = adapter.publish;
+  adapter.publish = async (o) => ({ ...(await realPublish(o)), warnings: ['Tautan postingan tidak didapat.'] });
+  const j = mkJob(A, 'Dengan peringatan');
+  pub.onQcReady(j);
+  await until(() => j.publish.status === 'published');
+  const t = j.publish.targets.youtube;
+  assert.equal(t.status, 'done', 'peringatan tidak menghalangi tayang');
+  assert.equal(t.notes.publish.text, 'Tautan postingan tidak didapat.');
+  assert.ok((j.log || []).some((l) => /Catatan dari YouTube/.test(l.text)));
+  t.status = 'withdrawn';
+  j.publish.status = 'withdrawn';
+  adapter.publish = realPublish;
+  pub.republish(j.id, ['youtube']);
+  assert.equal(t.notes, undefined);
 });
 
 test('video yang sudah selesai bisa dikirim ke meja Sosmed sekali saja', () => {
