@@ -200,13 +200,17 @@ Nilai di `.env` menang atas isian dari aplikasi.
 | Durasi | 3 sampai 90 detik | 3 detik sampai 15 menit |
 | Ukuran | tidak dibatasi kantor | maksimal 300 MB |
 | Batas harian | 30 per Halaman | 50 sampai 100 per akun (dokumen Meta tidak konsisten) |
-| Sampul dari Studio | dicoba dipasang; bila ditolak, video tetap tayang | tidak dipasang |
+| Sampul dari Studio | dicoba dipasang; bila ditolak, video tetap tayang | dikirim saat unggah bila alamat kantor bisa dibuka dari internet; selain itu frame detik ke-1 |
 | Tarik dari penayangan | dari kantor | hapus sendiri di aplikasi Instagram |
 
 - Video yang di luar batas ditolak sebelum diunggah. Atur durasi divisi maksimal 90 detik bila
   memakai Facebook.
 - Video diberi label konten buatan AI bila centang "Tandai sebagai konten buatan AI" (di opsi
   YouTube pada pengaturan divisi) aktif.
+- Sampul Instagram tidak bisa diganti lewat API setelah tayang. Kantor mengirimnya saat membuat
+  wadah sebagai URL sementara (berlaku 24 jam, `/api/cover/...`) yang diunduh sendiri oleh server Meta,
+  jadi alamat kantor harus bisa dibuka dari internet. Bila alamat kantor kosong atau lokal, atau Meta
+  menolak sampulnya, Instagram memakai frame detik ke-1 dan alasannya tampil sebagai catatan.
 - Untuk Halaman atau akun milik orang lain, perlu App Review dan Business Verification.
 - Memutus akun atau Reset setup hanya menghapus token di kantor. Izin aplikasi dicabut lewat
   Pengaturan Facebook, Business Integrations. Kantor tidak mencabutnya sendiri karena itu akan

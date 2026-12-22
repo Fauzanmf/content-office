@@ -93,7 +93,7 @@ window.SOCIAL_GUIDES = {
       'Reels 3 detik sampai 15 menit, maksimal 300 MB.',
       'Jumlah postingan lewat API dibatasi per akun dalam 24 jam. Dokumentasi Meta menyebut 50 di satu bagian dan 100 di bagian lain.',
       'Video tidak bisa ditarik dari kantor. Hapus sendiri di aplikasi Instagram.',
-      'Sampul dari Studio tidak ikut terpasang; Instagram memakai frame dari video.',
+      'Sampul dari Studio dikirim saat unggah dan tidak bisa diganti dari kantor setelah tayang. Server Meta mengunduhnya sendiri, jadi alamat kantor harus bisa dibuka dari internet; bila tidak, Instagram memakai frame detik ke-1.',
       'Untuk akun milik orang lain, perlu App Review dan Business Verification.',
     ],
     sources: [

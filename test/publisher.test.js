@@ -10,6 +10,7 @@ const EventEmitter = require('events');
 const { backoffMs, parsePublikasiMd, zonedTime, Publisher, ensureSocial, validateQueues, openSessions, nextSessionStart, estimate, finishedDateQueues, publicPublish } = require('../lib/publisher');
 const { Secrets } = require('../lib/secrets');
 const { createMockAdapter } = require('../lib/social/mock');
+const { checkCover } = require('../lib/social/cover');
 const Store = require('../lib/store');
 const { Orchestrator, STAGES } = require('../lib/orchestrator');
 
@@ -557,9 +558,10 @@ test('thumbnail dari tahap Thumbnail dikirim ke adaptor dan dipasang setelah tay
   const A = mkDiv('Sains');
   await connect(A);
   const adapter = pub.adapters.youtube;
-  const seen = { publish: null, thumb: null };
+  const seen = { publish: null, url: null, thumb: null };
   const realPublish = adapter.publish;
-  adapter.publish = (o) => ((seen.publish = o.thumbnailPath), realPublish(o));
+  adapter.publish = (o) => ((seen.publish = o.thumbnailPath), (seen.url = o.thumbnailUrl), realPublish(o));
+  pub.cfg.publicUrl = 'https://kantor.contoh.id';
   adapter.setThumbnail = async (o) => ((seen.thumb = o), { ok: true });
   const j = mkJob(A, 'Dengan thumbnail');
   fs.writeFileSync(path.join(j.dir, 'thumbnail-final.jpg'), JPEG);
@@ -567,6 +569,7 @@ test('thumbnail dari tahap Thumbnail dikirim ke adaptor dan dipasang setelah tay
   pub.onQcReady(j);
   await until(() => j.publish.status === 'published');
   assert.equal(seen.publish, path.join(j.dir, 'thumbnail-final.jpg'));
+  assert.equal(checkCover({ key: pub.secrets.key, path: new URL(seen.url).pathname }), j.id, 'URL sampul untuk Instagram sah dan menunjuk job ini');
   assert.equal(seen.thumb.postId, j.publish.targets.youtube.postId);
   assert.equal(j.publish.targets.youtube.thumbnail.status, 'set');
   seen.publish = 'x';
@@ -574,6 +577,7 @@ test('thumbnail dari tahap Thumbnail dikirim ke adaptor dan dipasang setelah tay
   pub.onQcReady(k);
   await until(() => k.publish.status === 'published');
   assert.equal(seen.publish, null, 'tanpa berkas thumbnail, tidak ada yang dikirim');
+  assert.equal(seen.url, null);
   assert.equal(seen.thumb, null);
   assert.equal(k.publish.targets.youtube.thumbnail, undefined);
   void store;

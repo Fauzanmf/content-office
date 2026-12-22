@@ -17,6 +17,8 @@ const { createAdapters, PLATFORMS, PLATFORM_IDS } = require('./lib/social');
 const { PRIVACY_LEVELS } = require('./lib/social/tiktok');
 const { Publisher, publicPublish, validTz, validateQueues } = require('./lib/publisher');
 const { createNotifier } = require('./lib/notify');
+const { checkCover } = require('./lib/social/cover');
+const { THUMBNAIL_FILE } = require('./lib/stages');
 
 // ---------- persiapan ----------
 if (!cfg.accessToken && !cfg.allowNoAuth) {
@@ -365,6 +367,14 @@ async function handle(req, res) {
       console.warn(`[oauth] ${oc[1]}: ${e.message}`);
       return back(e.divisionId, { sosmed: 'error', msg: String(e.message).slice(0, 300) });
     }
+  }
+  // Sampul untuk Instagram: server Meta mengunduhnya tanpa cookie, jadi keabsahan diperiksa dari
+  // tanda tangan dan kedaluwarsa di URL (lib/social/cover.js). Hanya berkas sampul yang dilayani.
+  if (p.startsWith('/api/cover/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    const jobId = checkCover({ key: secrets.key, path: p });
+    const job = jobId && store.job(jobId);
+    if (!job) return send(res, 404, 'Tidak ditemukan');
+    return serveFile(req, res, path.join(job.dir, THUMBNAIL_FILE), { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   }
   if (p === '/api/logout' && req.method === 'POST') {
     return send(res, 200, { ok: true }, { 'Set-Cookie': 'kd_session=; Path=/; Max-Age=0' });

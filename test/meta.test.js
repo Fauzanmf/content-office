@@ -296,6 +296,81 @@ test('Instagram: tautan gagal diambil tidak membatalkan posting, tetapi dicatat 
   assert.match(out.warnings[0], /izin tautan kurang/);
 });
 
+const igOk = (cid, postId, { onCreate, status = () => 'FINISHED' } = {}) => [
+  [/POST .*\/901\/media_publish/, { id: postId }],
+  [/POST .*\/901\/media$/, (c, calls) => (onCreate ? onCreate(c, calls) : json({ id: cid, uri: `https://rupload.facebook.com/ig-api-upload/v27.0/${cid}` }))],
+  [/POST https:\/\/rupload/, { success: true }],
+  [/GET .*\/c\d+\?/, (c) => json({ status_code: status(c) })],
+  [new RegExp(`GET .*/${postId}\\?`), { permalink: 'https://www.instagram.com/reel/x/' }],
+];
+const igPublish = (adapter, extra = {}) => adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume(), ...extra });
+
+test('Instagram: sampul Studio dikirim sebagai cover_url saat membuat wadah', async () => {
+  const { adapter, calls } = make('instagram', igOk('c1', '7101'));
+  const out = await igPublish(adapter, { thumbnailPath: '/x/thumbnail-final.jpg', thumbnailUrl: 'https://kantor.contoh.id/api/cover/ab/1/s.jpg' });
+  assert.deepEqual(out, { postId: '7101', url: 'https://www.instagram.com/reel/x/' });
+  const container = form(calls[0]);
+  assert.equal(container.cover_url, 'https://kantor.contoh.id/api/cover/ab/1/s.jpg');
+  assert.equal(container.thumb_offset, undefined);
+});
+
+test('Instagram: tanpa URL sampul, frame detik ke-1 dipakai dan alasannya dicatat', async () => {
+  const { adapter, calls } = make('instagram', igOk('c1', '7102'));
+  const out = await igPublish(adapter, { thumbnailPath: '/x/thumbnail-final.jpg', thumbnailUrl: null });
+  const container = form(calls[0]);
+  assert.equal(container.cover_url, undefined);
+  assert.equal(container.thumb_offset, '1000');
+  assert.equal(out.warnings.length, 1);
+  assert.match(out.warnings[0], /alamat kantor/);
+  const plain = make('instagram', igOk('c1', '7103'));
+  const out2 = await igPublish(plain.adapter);
+  assert.equal(form(plain.calls[0]).thumb_offset, '1000');
+  assert.equal(out2.warnings, undefined, 'tanpa berkas sampul tidak ada catatan');
+});
+
+test('Instagram: wadah dengan sampul gagal diproses, diunggah ulang sekali dengan frame detik ke-1', async () => {
+  let made = 0;
+  const { adapter, calls } = make(
+    'instagram',
+    igOk('c1', '7104', {
+      onCreate: () => (made++, json({ id: `c${made}`, uri: `https://rupload.facebook.com/ig-api-upload/v27.0/c${made}` })),
+      status: (c) => (/\/c1\?/.test(c.url) ? 'ERROR' : 'FINISHED'),
+    }),
+  );
+  const out = await igPublish(adapter, { thumbnailPath: '/x/t.jpg', thumbnailUrl: 'https://kantor.contoh.id/api/cover/ab/1/s.jpg' });
+  assert.equal(out.postId, '7104');
+  const creates = calls.filter((c) => c.method === 'POST' && /\/901\/media$/.test(c.url)).map(form);
+  assert.equal(creates.length, 2);
+  assert.ok(creates[0].cover_url);
+  assert.equal(creates[1].cover_url, undefined);
+  assert.equal(creates[1].thumb_offset, '1000');
+  assert.match(out.warnings.at(-1), /menolak sampul dari Studio/);
+});
+
+test('Instagram: video bermasalah tetap gagal setelah satu percobaan tanpa sampul', async () => {
+  let made = 0;
+  const { adapter, calls } = make(
+    'instagram',
+    igOk('c1', '7105', {
+      onCreate: () => (made++, json({ id: `c${made}`, uri: `https://rupload.facebook.com/ig-api-upload/v27.0/c${made}` })),
+      status: () => 'ERROR',
+    }),
+  );
+  await assert.rejects(igPublish(adapter, { thumbnailPath: '/x/t.jpg', thumbnailUrl: 'https://kantor.contoh.id/api/cover/ab/1/s.jpg' }), (e) => e.permanent && /gagal memproses video/.test(e.message));
+  assert.equal(calls.filter((c) => c.method === 'POST' && /\/901\/media$/.test(c.url)).length, 2);
+  assert.equal(calls.filter((c) => /media_publish/.test(c.url)).length, 0);
+});
+
+test('Instagram: unggahan gagal tidak diulang tanpa sampul', async () => {
+  const { adapter, calls } = make('instagram', [
+    [/POST .*\/901\/media$/, { id: 'c3', uri: 'https://rupload.facebook.com/ig-api-upload/v27.0/c3' }],
+    [/POST https:\/\/rupload/, () => json({ debug_info: { retriable: false, type: 'ProcessingFailedError', message: 'Request processing failed' } }, 400)],
+    [/GET .*\/c3\?/, { status_code: 'ERROR', status: 'Error: gagal' }],
+  ]);
+  await assert.rejects(igPublish(adapter, { thumbnailPath: '/x/t.jpg', thumbnailUrl: 'https://kantor.contoh.id/api/cover/ab/1/s.jpg' }), /ProcessingFailedError/);
+  assert.equal(calls.filter((c) => c.method === 'POST' && /\/901\/media$/.test(c.url)).length, 1);
+});
+
 test('alamat unggah di luar host Meta ditolak sebelum token dikirim', async () => {
   const { adapter, calls } = make('instagram', [[/POST .*\/media$/, { id: 'c1', uri: 'https://jahat.example/u' }]]);
   await assert.rejects(adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume() }), /tidak dikenal/);
