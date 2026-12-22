@@ -275,6 +275,14 @@ canvas.chart { width: 100%; height: 80px; border-radius: 8px; border: 1px solid 
 .qadd .checks { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; }
 .qadd .checks .check { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
 .qadd .row > .btn { flex: 0 0 auto; }
+/* Pemilih hari antrean "Hari tertentu": jalur seperti kolom isian, hari terpilih bulatan aksen. */
+.qadd .qdays { display: flex; justify-content: space-between; gap: 2px; width: 100%; box-sizing: border-box; padding: 4px; margin-top: -4px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.qadd .qday { position: relative; flex: 0 0 auto; display: block; cursor: pointer; }
+.qday span { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 50%; font-size: 13px; color: var(--muted); transition: background-color 0.15s, color 0.15s; }
+@media (hover: hover) { .qday:hover input:not(:checked) + span { color: var(--text); background: var(--panel2); } }
+.qday input:checked + span { background: var(--accent); color: #fff; font-weight: 600; }
+.qday input:focus-visible + span { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .qday span { transition: none; } }
 .qcards { display: flex; flex-direction: column; gap: 10px; }
 .qcard { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
 .qcard-head { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }

@@ -64,7 +64,9 @@ test('validateQueues menolak masukan yang salah dan merapikan yang benar', () =>
   bad({ start: '15:00', end: '12:00', repeat: 'daily', slots: 1 }, /Jam selesai/);
   bad({ start: '12:00', end: '12:00', repeat: 'daily', slots: 1 }, /Jam selesai/);
   bad({ start: '25:00', end: '26:00', repeat: 'daily', slots: 1 }, /berformat/);
-  bad({ start: '12:00', end: '15:00', repeat: 'weekly', slots: 1 }, /harian atau tanggal/);
+  bad({ start: '12:00', end: '15:00', repeat: 'monthly', slots: 1 }, /jenis antrean/);
+  bad({ start: '12:00', end: '15:00', repeat: 'weekly', slots: 1 }, /minimal satu hari/);
+  bad({ start: '12:00', end: '15:00', repeat: 'weekly', days: [7, -1, 'x'], slots: 1 }, /minimal satu hari/);
   bad({ start: '12:00', end: '15:00', repeat: 'daily', slots: 0 }, /Slot/);
   bad({ start: '12:00', end: '15:00', repeat: 'daily', slots: 21 }, /Slot/);
   bad({ start: '12:00', end: '15:00', repeat: 'date', date: '2026-12-07', slots: 1 }, /sudah lewat/);
@@ -77,6 +79,26 @@ test('validateQueues menolak masukan yang salah dan merapikan yang benar', () =>
   assert.match(ok.id, /^[a-f0-9]{8}$/);
   assert.notEqual(ok.id, ok2.id);
   assert.deepEqual(validateQueues([], TZ, now), []);
+  const [wk] = validateQueues([{ start: '12:00', end: '15:00', repeat: 'weekly', days: [5, '1', 3, 1], slots: 1 }], TZ, now);
+  assert.equal(wk.repeat, 'weekly');
+  assert.deepEqual(wk.days, [1, 3, 5], 'hari dirapikan: unik dan berurutan');
+  assert.equal(wk.date, null);
+  const [all] = validateQueues([{ start: '12:00', end: '15:00', repeat: 'weekly', days: [0, 1, 2, 3, 4, 5, 6], slots: 1 }], TZ, now);
+  assert.equal(all.repeat, 'daily', 'semua hari dicentang = setiap hari');
+  assert.equal(all.days, null);
+});
+
+test('antrean hari tertentu hanya terbuka di hari yang dipilih', () => {
+  // 2026-12-07 = Senin. Antrean Senin dan Rabu.
+  const qs = [Q({ repeat: 'weekly', days: [1, 3] })];
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 7, 13)).length, 1, 'Senin terbuka');
+  assert.equal(openSessions(qs, TZ, wib(2026, 12, 8, 13)).length, 0, 'Selasa tidak');
+  assert.equal(nextSessionStart(qs, TZ, wib(2026, 12, 7, 16)), wib(2026, 12, 9, 12), 'sesi berikutnya Rabu');
+  // 1 slot per sesi: tiga video menunggu tayang Senin, Rabu, lalu Senin depan.
+  assert.deepEqual(estimate(qs, TZ, 3, new Map(), wib(2026, 12, 7, 10)), [wib(2026, 12, 7, 12), wib(2026, 12, 9, 12), wib(2026, 12, 14, 12)]);
+  assert.equal(finishedDateQueues(qs, TZ, wib(2027, 1, 30, 16), new Map(), new Map()).length, 0, 'antrean hari tertentu tidak pernah selesai');
+  assert.ok(ensureSocial({ social: { queues: qs } }).queues.length === 1, 'tersimpan dan terbaca lagi');
+  assert.equal(ensureSocial({ social: { queues: [Q({ repeat: 'weekly', days: [] })] } }).queues.length, 0, 'data rusak dibuang');
 });
 
 test('zona dengan DST tetap tepat', () => {
@@ -350,6 +372,8 @@ test('addQueue memeriksa antrean baru saja dan mengisi id', () => {
   assert.throws(() => pub.addQueue(A.id, { start: '15:00', end: '12:00', repeat: 'daily', slots: 1 }), /setelah jam mulai/);
   assert.throws(() => pub.addQueue(A.id, { start: '12:00', end: '15:00', repeat: 'date', date: '2020-01-01', slots: 1 }), /sudah lewat/);
   assert.equal(A.social.queues.length, 1);
+  pub.addQueue(A.id, { start: '19:00', end: '20:00', repeat: 'weekly', days: [6, 0], slots: 1 });
+  assert.deepEqual(A.social.queues[1].days, [0, 6]);
 });
 
 test('batal, tahan, dan masukkan lagi ke antrean', async () => {

@@ -489,7 +489,7 @@ async function handle(req, res) {
     const qd = p.match(/^\/api\/divisions\/([a-f0-9]+)\/social\/queues(?:\/([a-f0-9]+))?$/);
     if (qd && !qd[2] && req.method === 'POST') {
       const b = await readJson(req);
-      return send(res, 200, publisher.addQueue(qd[1], { start: b.start, end: b.end, repeat: b.repeat, date: b.date, slots: b.slots }));
+      return send(res, 200, publisher.addQueue(qd[1], { start: b.start, end: b.end, repeat: b.repeat, date: b.date, days: b.days, slots: b.slots }));
     }
     if (qd && qd[2] && req.method === 'DELETE') return send(res, 200, publisher.removeQueue(qd[1], qd[2]));
     const sm2 = p.match(/^\/api\/divisions\/([a-f0-9]+)\/(social|shelf)(?:\/([a-z]+))?$/);

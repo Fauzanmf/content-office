@@ -1140,7 +1140,15 @@
   const pausedAll = () => !!(S.settings && S.settings.social && S.settings.social.pausedAll);
   const tzOf = (d) => (d && d.social && d.social.tz) || 'Asia/Jakarta';
   const fmtAt = (t, d) => new Date(t).toLocaleString('id-ID', { timeZone: tzOf(d), weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const queueLabel = (q) => `${q.start} sampai ${q.end} · ${q.repeat === 'daily' ? 'Setiap hari' : new Date(`${q.date}T12:00:00Z`).toLocaleDateString('id-ID', { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })} · ${q.slots} slot`;
+  // Hari antrean "hari tertentu": 0 = Minggu sampai 6 = Sabtu (sama dengan server). Ditampilkan mulai Senin.
+  const WEEK = [[1, 'Sen', 'Senin'], [2, 'Sel', 'Selasa'], [3, 'Rab', 'Rabu'], [4, 'Kam', 'Kamis'], [5, 'Jum', 'Jumat'], [6, 'Sab', 'Sabtu'], [0, 'Min', 'Minggu']];
+  const weekdayOf = (key) => new Date(`${key}T12:00:00Z`).getUTCDay();
+  // Kapan antrean berjalan: "Setiap hari", "Setiap Senin, Rabu", atau tanggalnya.
+  const repeatText = (q, long) =>
+    q.repeat === 'daily' ? 'Setiap hari'
+      : q.repeat === 'weekly' ? `Setiap ${WEEK.filter(([n]) => (q.days || []).includes(n)).map((w) => w[long ? 2 : 1]).join(', ')}`
+        : new Date(`${q.date}T12:00:00Z`).toLocaleDateString('id-ID', long ? { timeZone: 'UTC', weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' } : { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+  const queueLabel = (q) => `${q.start} sampai ${q.end} · ${repeatText(q, false)} · ${q.slots} slot`;
 
   function openSocial(divisionId, o = {}) {
     if (S.selectedJob) closeJob();
@@ -1843,16 +1851,28 @@
     const qSlots = el('input', { type: 'number', min: '1', max: '20', value: '1', required: '' });
     const qDate = el('input', { type: 'date', value: today, min: today });
     const qDaily = el('input', { type: 'radio', name: `qrepeat-${d.id}`, value: 'daily', checked: '' });
+    const qWeekly = el('input', { type: 'radio', name: `qrepeat-${d.id}`, value: 'weekly' });
     const qOnce = el('input', { type: 'radio', name: `qrepeat-${d.id}`, value: 'date' });
     const dateBox = el('label', { class: 'hidden' }, ['Tanggal', qDate]);
-    const sync = () => dateBox.classList.toggle('hidden', !qOnce.checked);
-    [qDaily, qOnce].forEach((r) => (r.onchange = sync));
+    const dayBoxes = WEEK.map(([n, , full]) => el('input', { type: 'checkbox', class: 'sr-only', value: String(n), 'aria-label': full }));
+    WEEK.forEach(([n], i) => { if (n >= 1 && n <= 5) dayBoxes[i].checked = true; }); // awal: Senin sampai Jumat
+    // Pemilih hari: tujuh hari dalam satu jalur, hari terpilih jadi bulatan penuh. Kotak centang asli tetap ada
+    // (tersembunyi) supaya Tab, Spasi, dan pembaca layar bekerja seperti biasa.
+    const daysBox = el('div', { class: 'qdays hidden', role: 'group', 'aria-label': 'Hari antrean' }, dayBoxes.map((b, i) => el('label', { class: 'qday', title: WEEK[i][2] }, [b, el('span', { text: WEEK[i][1] })])));
+    const sync = () => {
+      dateBox.classList.toggle('hidden', !qOnce.checked);
+      daysBox.classList.toggle('hidden', !qWeekly.checked);
+    };
+    [qDaily, qWeekly, qOnce].forEach((r) => (r.onchange = sync));
+    const repeat = () => (qOnce.checked ? 'date' : qWeekly.checked ? 'weekly' : 'daily');
+    const days = () => dayBoxes.filter((b) => b.checked).map((b) => Number(b.value));
     const msg = el('div', { class: 'small error' });
     const form = el('form', { class: 'qadd' }, [
       el('h4', { text: 'Tambah antrean' }),
       el('div', { class: 'muted small', text: 'Tanpa antrean, video yang lolos QC langsung terbit. Slot membatasi berapa video yang diunggah per sesi; jumlah video yang menunggu tidak dibatasi.' }),
       el('div', { class: 'row qfields' }, [el('label', {}, ['Jam mulai', qStart]), el('label', {}, ['Jam selesai', qEnd]), el('label', {}, ['Slot per sesi', qSlots])]),
-      el('div', { class: 'checks' }, [el('label', { class: 'check' }, [qDaily, ' Setiap hari']), el('label', { class: 'check' }, [qOnce, ' Tanggal tertentu']), dateBox]),
+      el('div', { class: 'checks', role: 'radiogroup', 'aria-label': 'Jenis antrean' }, [el('label', { class: 'check' }, [qDaily, ' Setiap hari']), el('label', { class: 'check' }, [qWeekly, ' Hari tertentu']), el('label', { class: 'check' }, [qOnce, ' Tanggal tertentu']), dateBox]),
+      daysBox,
       el('div', { class: 'row' }, [el('button', { class: 'btn small primary', type: 'submit', text: 'Tambah antrean' })]),
       msg,
     ]);
@@ -1861,10 +1881,11 @@
       msg.textContent = '';
       if (!qStart.value || !qEnd.value || qStart.value >= qEnd.value) return (msg.textContent = 'Jam selesai harus setelah jam mulai.');
       if (qOnce.checked && !qDate.value) return (msg.textContent = 'Pilih tanggalnya.');
+      if (qWeekly.checked && !days().length) return (msg.textContent = 'Centang minimal satu hari.');
       const slots = parseInt(qSlots.value, 10);
       if (!(slots >= 1 && slots <= 20)) return (msg.textContent = 'Slot per sesi harus 1 sampai 20.');
       try {
-        const div = await api(`/api/divisions/${d.id}/social/queues`, { method: 'POST', body: { start: qStart.value, end: qEnd.value, repeat: qOnce.checked ? 'date' : 'daily', date: qOnce.checked ? qDate.value : null, slots } });
+        const div = await api(`/api/divisions/${d.id}/social/queues`, { method: 'POST', body: { start: qStart.value, end: qEnd.value, repeat: repeat(), date: qOnce.checked ? qDate.value : null, days: qWeekly.checked ? days() : null, slots } });
         const i = S.divisions.findIndex((x) => x.id === div.id);
         if (i >= 0) S.divisions[i] = div;
         $('socMsg').textContent = 'Antrean ditambahkan.';
@@ -1898,8 +1919,8 @@
     const cancelBtn = (j) => el('button', { class: 'btn small quiet', text: cancelLabel(j), onclick: () => confirm(cancelConfirm(j)) && pubAction(j, 'cancel', {}, 'Publikasi dibatalkan.') });
     const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: tzOf(d) });
     const usedIn = (q, key) => js.filter((j) => j.publish.session === `${q.id}:${key}` && !['cancelled', 'held', 'queued'].includes(j.publish.status)).length;
-    // Antrean tanggal menampung sebanyak slotnya; antrean harian tanpa batas.
-    const canTake = (q) => q.repeat === 'daily' || waiting.filter((j) => j.publish.queueId === q.id).length + usedIn(q, q.date) < q.slots;
+    // Antrean tanggal menampung sebanyak slotnya; antrean harian dan hari tertentu tanpa batas.
+    const canTake = (q) => q.repeat !== 'date' || waiting.filter((j) => j.publish.queueId === q.id).length + usedIn(q, q.date) < q.slots;
 
     // Kartu video di dalam kartu antrean, dengan tombol x bulat untuk mengembalikannya ke rak.
     const videoCard = (j, q) =>
@@ -1911,7 +1932,7 @@
       ]);
     const queueCard = (q) => {
       const mine = waiting.filter((j) => j.publish.queueId === q.id);
-      const sessionToday = q.repeat === 'daily' || q.date === todayKey;
+      const sessionToday = q.repeat === 'daily' || (q.repeat === 'weekly' ? (q.days || []).includes(weekdayOf(todayKey)) : q.date === todayKey);
       const pick = el('select', { 'aria-label': 'Pilih video dari rak' }, [el('option', { value: '', text: 'Pilih video dari rak…' }), ...shelf.map((j) => el('option', { value: j.id, text: titleOf(j) }))]);
       const add = el('button', { type: 'button', class: 'btn small', text: 'Masukkan', onclick: () => {
         const j = S.jobs.get(pick.value);
@@ -1921,8 +1942,8 @@
         el('div', { class: 'qcard-head' }, [
           el('div', { class: 'qcard-title' }, [
             el('div', { class: 'item-title', text: `${q.start} sampai ${q.end}` }),
-            el('div', { class: 'muted small', text: `${q.repeat === 'daily' ? 'Setiap hari' : new Date(`${q.date}T12:00:00Z`).toLocaleDateString('id-ID', { timeZone: 'UTC', weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })} · ${q.slots} slot per sesi` }),
-            el('div', { class: 'muted small', text: `${sessionToday ? `Sesi hari ini: ${usedIn(q, todayKey)} dari ${q.slots} slot terpakai · ` : 'Belum dimulai · '}${mine.length} video menunggu` }),
+            el('div', { class: 'muted small', text: `${repeatText(q, true)} · ${q.slots} slot per sesi` }),
+            el('div', { class: 'muted small', text: `${sessionToday ? `Sesi hari ini: ${usedIn(q, todayKey)} dari ${q.slots} slot terpakai · ` : q.repeat === 'weekly' ? 'Tidak ada sesi hari ini · ' : 'Belum dimulai · '}${mine.length} video menunggu` }),
           ]),
           el('button', { type: 'button', class: 'btn small quiet danger', text: 'Hapus antrean', onclick: () => confirm(mine.length ? `Hapus antrean ini? ${mine.length} video di dalamnya dikembalikan ke rak.` : 'Hapus antrean ini?') && api(`/api/divisions/${d.id}/social/queues/${q.id}`, { method: 'DELETE' }).then((div) => {
             const i = S.divisions.findIndex((x) => x.id === div.id);
