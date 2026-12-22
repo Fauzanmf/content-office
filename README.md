@@ -32,6 +32,7 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 10. [Struktur kode](#10-struktur-kode)
 11. [Kontribusi & keamanan](#11-kontribusi--keamanan)
 12. [Lisensi](#12-lisensi)
+13. [Dukung proyek ini](#13-dukung-proyek-ini)
 
 ---
 
@@ -546,3 +547,9 @@ Untuk yang memasang sendiri dari repo ini: pakai tag rilis, bukan `main`, dan ba
 ## 12. Lisensi
 
 [MIT](LICENSE). Lemo-Opuscar dan Claude Code adalah proyek terpisah dengan lisensi dan ketentuannya sendiri.
+
+---
+
+## 13. Dukung proyek ini
+
+Kantor Digital gratis dan terbuka. Kalau proyek ini membantu pekerjaanmu, kamu bisa mendukung pengembangannya lewat [Trakteer](https://trakteer.id/fauzan_m_fajri) (QRIS, e-wallet, atau transfer bank).
