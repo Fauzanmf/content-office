@@ -115,6 +115,31 @@ test('Instagram yang hanya ada di connected_instagram_account tetap bisa dipilih
   assert.equal(calls.filter((c) => /me\/accounts/.test(c.url)).length, 2);
 });
 
+test('Halaman portofolio bisnis yang diizinkan tetapi tidak ada di me/accounts diambil langsung', async () => {
+  const { adapter, calls } = make('facebook', [
+    [/debug_token/, { data: { granular_scopes: [{ scope: 'pages_show_list', target_ids: ['11', '33'] }, { scope: 'pages_manage_posts', target_ids: ['11', '33'] }] } }],
+    [/GET https:\/\/graph\.facebook\.com\/v[\d.]+\/33\?/, { id: '33', name: 'Jika Jika', access_token: 'tok-33' }],
+    ...login([page('11', 'Sains Seru')]),
+  ]);
+  const out = await adapter.exchangeCode({ code: 'k', redirectUri: 'x' });
+  assert.deepEqual(out.choices.map((c) => [c.id, c.name]), [['11', 'Sains Seru'], ['33', 'Jika Jika']]);
+  assert.equal(adapter.tokensFor(out.choices[1]).accessToken, 'tok-33');
+  const dbg = calls.find((c) => /debug_token/.test(c.url));
+  assert.equal(dbg.headers.Authorization, `Bearer ${cfg.metaAppId}|${cfg.metaAppSecret}`);
+  assert.doesNotMatch(dbg.url, /access_token=/);
+});
+
+test('Instagram di Halaman portofolio bisnis ikut terbaca', async () => {
+  const { adapter } = make('instagram', [
+    [/debug_token/, { data: { granular_scopes: [{ scope: 'pages_show_list', target_ids: ['33'] }] } }],
+    [/\/33\?/, { id: '33', name: 'Jika Jika', access_token: 'tok-33', instagram_business_account: { id: '933', username: 'jikajika' } }],
+    ...login([page('11', 'Sains Seru')]),
+  ]);
+  const t = await adapter.exchangeCode({ code: 'k', redirectUri: 'x' });
+  assert.equal(t.igUserId, '933');
+  assert.equal(t.pageId, '33');
+});
+
 test('izin yang tidak disetujui disebut namanya', async () => {
   const { adapter } = make('instagram', [[/me\/permissions/, granted('pages_show_list', 'instagram_content_publish')], ...login([page('2', 'B')])]);
   await assert.rejects(adapter.exchangeCode({ code: 'k', redirectUri: 'x' }), (e) => e.permanent && /Izin pages_read_engagement, instagram_basic, instagram_manage_insights tidak diberikan/.test(e.message));
