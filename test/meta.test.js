@@ -248,6 +248,30 @@ test('Instagram: wadah, unggah, tunggu FINISHED, terbitkan', async () => {
   assert.equal(fs.existsSync(remuxed[0]), false, 'berkas sementara dihapus');
 });
 
+test('Instagram: rupload membalas ProcessingFailedError tetapi wadah FINISHED, tetap diterbitkan', async () => {
+  const { adapter } = make('instagram', [
+    [/POST .*\/901\/media_publish/, { id: '7002' }],
+    [/POST .*\/901\/media$/, { id: 'c2', uri: 'https://rupload.facebook.com/ig-api-upload/v27.0/c2' }],
+    [/POST https:\/\/rupload/, () => json({ debug_info: { retriable: false, type: 'ProcessingFailedError', message: 'Request processing failed' } }, 400)],
+    [/GET .*\/c2\?/, { status_code: 'FINISHED' }],
+    [/GET .*\/7002\?/, { permalink: 'https://www.instagram.com/reel/def/' }],
+  ]);
+  const s = sessions();
+  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: s.resume() });
+  assert.deepEqual(out, { postId: '7002', url: 'https://www.instagram.com/reel/def/' });
+  assert.deepEqual(s.saved.at(-1), { c: 'c2', stage: 'uploaded' });
+});
+
+test('Instagram: unggah gagal dan wadah belum menerima video, error asli diteruskan', async () => {
+  const { adapter, calls } = make('instagram', [
+    [/POST .*\/901\/media$/, { id: 'c3', uri: 'https://rupload.facebook.com/ig-api-upload/v27.0/c3' }],
+    [/POST https:\/\/rupload/, () => json({ debug_info: { retriable: false, type: 'ProcessingFailedError', message: 'Request processing failed' } }, 400)],
+    [/GET .*\/c3\?/, { status_code: 'ERROR', status: 'Error: gagal' }],
+  ]);
+  await assert.rejects(adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume() }), (e) => e.permanent && /ProcessingFailedError/.test(e.message));
+  assert.equal(calls.filter((c) => /media_publish/.test(c.url)).length, 0);
+});
+
 test('Instagram: wadah yang sudah terbit tidak diterbitkan dua kali', async () => {
   const { adapter, calls } = make('instagram', [[/GET .*\/c1\?/, { status_code: 'PUBLISHED' }]]);
   const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume(JSON.stringify({ c: 'c1', stage: 'uploaded' })) });
