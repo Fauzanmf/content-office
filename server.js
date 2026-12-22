@@ -363,7 +363,7 @@ async function handle(req, res) {
       return back(divId, { sosmed: 'connected', platform: oc[1] });
     } catch (e) {
       console.warn(`[oauth] ${oc[1]}: ${e.message}`);
-      return back(e.divisionId, { sosmed: 'error', msg: String(e.message).slice(0, 200) });
+      return back(e.divisionId, { sosmed: 'error', msg: String(e.message).slice(0, 300) });
     }
   }
   if (p === '/api/logout' && req.method === 'POST') {

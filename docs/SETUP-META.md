@@ -216,7 +216,9 @@ Nilai di `.env` menang atas isian dari aplikasi.
 
 | Pesan | Penyebab dan tindakan |
 | --- | --- |
-| Tidak ada akun Instagram Professional yang terhubung | Ulangi langkah 1, lalu saat login centang Halamannya. |
+| Izin ... tidak diberikan saat login | Hubungkan ulang dan setujui semua izin. Bila izin itu tidak ditanyakan sama sekali, tambahkan ke kasus penggunaan (langkah 2). |
+| Meta tidak memberikan satu pun Halaman Facebook | Saat login, di langkah memilih Halaman, centang Halaman yang tertaut ke Instagram. Bila dulu sudah memilih, klik "Edit pengaturan sebelumnya". |
+| Halaman yang diberikan saat login (...) tidak tertaut | Halaman yang dicentang belum punya Instagram. Ulangi langkah 1 untuk Halaman itu, atau centang Halaman yang benar saat login. |
 | Tidak ada Halaman Facebook yang bisa dikelola | Login ulang dan centang Halaman; pastikan kamu punya akses konten. |
 | URL blocked saat login | Redirect URI belum sama persis dengan yang di langkah 3. |
 | kode 190 | Token tidak berlaku (password diganti atau akses dicabut). Hubungkan ulang. |

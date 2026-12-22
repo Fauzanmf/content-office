@@ -94,9 +94,41 @@ test('lebih dari satu akun Instagram menghasilkan pilihan; Halaman tanpa Instagr
   assert.equal(adapter.tokensFor(out.choices[1]).igUserId, '903');
 });
 
-test('tanpa akun Instagram terhubung: pesan menyebut langkah berikutnya', async () => {
-  const { adapter } = make('instagram', login([page('2', 'B')]));
-  await assert.rejects(adapter.exchangeCode({ code: 'k', redirectUri: 'x' }), /Hubungkan akun Instagram ke Halaman/);
+const granted = (...perms) => ({ data: perms.map((permission) => ({ permission, status: 'granted' })) });
+const IG_PERMS = ['pages_show_list', 'pages_read_engagement', 'instagram_basic', 'instagram_content_publish', 'instagram_manage_insights'];
+
+test('tanpa akun Instagram terhubung: pesan menyebut Halaman yang diberikan', async () => {
+  const { adapter } = make('instagram', [[/me\/permissions/, granted(...IG_PERMS)], ...login([page('2', 'Sains Seru')])]);
+  await assert.rejects(adapter.exchangeCode({ code: 'k', redirectUri: 'x' }), /Halaman yang diberikan saat login \(Sains Seru\) tidak tertaut/);
+});
+
+test('Instagram yang hanya ada di connected_instagram_account tetap bisa dipilih', async () => {
+  const { adapter, calls } = make('instagram', [
+    [/fb_exchange_token/, { access_token: 'panjang' }],
+    [/oauth\/access_token/, { access_token: 'pendek' }],
+    [/me\/accounts.*connected_instagram_account/, { data: [{ id: '2', name: 'B', access_token: 'tok-2', connected_instagram_account: { id: '902', username: 'akun_b' } }] }],
+    [/me\/accounts/, { data: [page('2', 'B')] }],
+  ]);
+  const t = await adapter.exchangeCode({ code: 'k', redirectUri: 'x' });
+  assert.equal(t.igUserId, '902');
+  assert.deepEqual(t.account, { id: '902', name: '@akun_b' });
+  assert.equal(calls.filter((c) => /me\/accounts/.test(c.url)).length, 2);
+});
+
+test('izin yang tidak disetujui disebut namanya', async () => {
+  const { adapter } = make('instagram', [[/me\/permissions/, granted('pages_show_list', 'instagram_content_publish')], ...login([page('2', 'B')])]);
+  await assert.rejects(adapter.exchangeCode({ code: 'k', redirectUri: 'x' }), (e) => e.permanent && /Izin pages_read_engagement, instagram_basic, instagram_manage_insights tidak diberikan/.test(e.message));
+});
+
+test('tanpa Halaman sama sekali: minta centang Halaman saat login', async () => {
+  const { adapter, calls } = make('instagram', [[/me\/permissions/, granted(...IG_PERMS)], ...login([])]);
+  await assert.rejects(adapter.exchangeCode({ code: 'k', redirectUri: 'x' }), /tidak memberikan satu pun Halaman/);
+  assert.equal(calls.filter((c) => /me\/accounts/.test(c.url)).length, 1);
+});
+
+test('daftar izin gagal dibaca: tetap memberi pesan Halaman', async () => {
+  const { adapter } = make('instagram', [[/me\/permissions/, () => json({ error: { code: 1, message: 'x' } }, 500)], ...login([page('2', 'B')])]);
+  await assert.rejects(adapter.exchangeCode({ code: 'k', redirectUri: 'x' }), /\(B\) tidak tertaut/);
 });
 
 test('inspectMp4 membaca durasi, ukuran, dan letak moov', () => {
