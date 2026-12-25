@@ -25,6 +25,7 @@ Tema gelap tetap, karena kantor di kanvas gelap dan panel dipakai berdampingan d
 | `--text`, `--muted` | `#e2e8f0`, `#94a3b8` | teks utama dan sekunder |
 | `--accent` | `#6366f1` | satu aksi utama per kartu dan penanda terpilih |
 | `--ok`, `--warn`, `--err` | `#10b981`, `#f59e0b`, `#ef4444` | status nyata saja (tayang, perhatian, gagal) |
+| `--warn-text`, `--warn-bg` | `#fcd34d`, `#1f1a0e` | teks dan latar pemberitahuan peringatan (misalnya limit Claude di atas kanvas) |
 | `--radius` | `10px` | sudut kartu dan kolom isian |
 
 Tambah token baru di `:root`, jangan menulis warna lepas di komponen.

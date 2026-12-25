@@ -267,6 +267,7 @@
         S.mode = st.mode;
         S.stages = st.stages;
         S.limits = st.limits;
+        S.claudeLimit = st.claudeLimit || null;
         S.divisions = st.divisions;
         S.rules = st.rules || [];
         S.floors = st.floors || {};
@@ -322,6 +323,9 @@
       } else if (msg.type === 'divisionDeleted') {
         S.divisions = S.divisions.filter((d) => d.id !== msg.id);
         scheduleRender();
+      } else if (msg.type === 'claudeLimit') {
+        S.claudeLimit = msg.claudeLimit || null;
+        renderClaudeLimit();
       } else if (msg.type === 'monitor') {
         S.monitor = msg.monitor;
         office.setMonitor(S.monitor);
@@ -387,8 +391,45 @@
     });
   }
 
+  // Limit Claude tercapai: staf berhenti sementara, antrean berjalan lagi sendiri saat limit reset.
+  function renderClaudeLimit() {
+    const box = $('limitBanner');
+    const l = S.claudeLimit;
+    if (!l || !(l.until > Date.now())) {
+      box.classList.add('hidden');
+      box.replaceChildren();
+      return;
+    }
+    const long = l.until - Date.now() > 20 * 3600000;
+    const at = new Date(l.until).toLocaleString('id-ID', { ...(long ? { day: 'numeric', month: 'short' } : {}), hour: '2-digit', minute: '2-digit' });
+    const kind = l.kind ? ` ${l.kind}` : '';
+    const text = l.guessed
+      ? `Limit Claude${kind} tercapai, tapi waktu resetnya tidak terbaca. Antrean dicoba lagi sekitar ${at}.`
+      : `Limit Claude${kind} tercapai. Staf berhenti sampai ${at}, lalu antrean dilanjutkan otomatis.`;
+    box.replaceChildren(
+      el('span', { text, title: l.text || '' }),
+      el('button', {
+        class: 'btn small',
+        type: 'button',
+        text: 'Coba sekarang',
+        onclick: async (ev) => {
+          if (!confirm('Jalankan antrean sekarang? Bila limit belum reset, tahap pertama yang dicoba akan ditahan lagi.')) return;
+          ev.target.disabled = true;
+          try {
+            await api('/api/claude-limit/clear', { method: 'POST' });
+          } catch (e) {
+            ev.target.disabled = false;
+            alert(`Gagal: ${e.message}`);
+          }
+        },
+      }),
+    );
+    box.classList.remove('hidden');
+  }
+
   function renderAll() {
     renderMode();
+    renderClaudeLimit();
     renderRules();
     renderStats();
     renderDivisionSelects();

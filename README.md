@@ -52,6 +52,7 @@ Semua pekerjaan AI dijalankan oleh **[Claude Code](https://docs.claude.com/en/do
 - **Agen Sosmed** (YouTube, TikTok, Facebook, dan Instagram): video yang lolos QC masuk meja Manajer Sosmed, langsung diterbitkan (atau masuk antrean terjadwal bila kamu membuatnya), lalu diunggah sendiri tanpa menunggu proses lain. Tiap divisi memakai akunnya sendiri. Koneksi aplikasi (Client ID Google, alamat kantor) disiapkan sekali oleh **Manager Hubungan Eksternal** di Ruang CEO; Manajer Sosmed tiap divisi cukup menghubungkan akunnya. Ada tuas **Jeda semua** di Ruang CEO. Status antrean, upload, dan akun tiap divisi terlihat di menu Sosmed dan Ruang CEO ([Status sosmed](#status-sosmed)). Video yang sudah tayang di satu sosmed bisa diterbitkan juga ke sosmed baru tanpa render ulang. Papan views per lantai berganti antar sosmed dengan warna angka berbeda. Setup Facebook dan Instagram: [docs/SETUP-META.md](docs/SETUP-META.md).
 - **Rak video:** galeri semua video per divisi (tab **Rak**). Satu halaman per video untuk menonton, melihat hasil QC, analitik tiap kanal, menyetujui atau menerbitkan, menambah aturan Do & Don't, meminta QC ulang, dan mengirim revisi. Yang paling sering dipakai (status, publikasi, analitik) selalu terlihat. QC, aturan, revisi, dan berkas ada di bagian yang bisa dilipat.
 - **Antrean cerdas:** tahap ringan (Brainstorm, Script, QC, Thumbnail) berjalan paralel. Tahap berat (Studio/render) diantrekan agar mesin tidak kehabisan RAM.
+- **Lanjut otomatis setelah limit Claude reset:** bila staf atau asisten kena limit langganan (5 jam atau mingguan), tahap itu tidak ditandai gagal. Tahapnya kembali ke antrean, semua tahap lain ditahan, dan kanvas menampilkan jam antrean dilanjutkan. Waktu reset dibaca dari pesan Claude (misalnya `resets 4:20pm (Asia/Jakarta)`). Setelah lewat jam itu ditambah `LIMIT_RESUME_DELAY_MIN`, tahap diulang sendiri dari awal tahap yang terhenti; tahap yang sudah selesai tidak diulang. Tombol **Coba sekarang** melepas penahan lebih awal. Bila waktu reset tidak terbaca, antrean dicoba lagi 1 jam kemudian (10 menit untuk rate limit API). Penahan tetap berlaku walau server dimulai ulang.
 - **📦 Arsip Telegram (opsional):** file kerja video yang sudah selesai dikompres, dikirim ke channel Telegram private, lalu dihapus dari disk server (`final.mp4` dan berkas `.md` tetap disimpan). Saat video direvisi, file kerja otomatis diambil lagi dari arsip dan dicek checksum-nya. Indeks arsip di-pin di channel, dan `state.json` dicadangkan ke sana setiap hari. Tahap render juga ditunda jika sisa disk kurang dari `MIN_FREE_DISK_GB`. Lihat [Arsip Telegram](#arsip-telegram).
 - **Deploy otomatis dari rilis:** setiap push dan PR dites di GitHub Actions. VPS hanya diperbarui saat kamu membuat tag rilis (`v1.2.3`), lewat SSH, dengan cek kesehatan dan pemulihan otomatis ([langkah 5.8](#58-deploy-otomatis-github-actions)).
 - **Realtime:** perubahan dikirim lewat SSE. Animasi kantor digambar di browser (±30 fps, berhenti saat tab disembunyikan). Membuka atau menutup halaman tidak memengaruhi pekerjaan agen.
@@ -427,6 +428,7 @@ Semua pengaturan ada di `.env.example` beserta penjelasannya. Yang paling sering
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | — | Arsip Telegram. Kosong = fitur mati (tidak ada file yang dihapus). Lihat [Arsip Telegram](#arsip-telegram) |
 | `ARCHIVE_ENABLED` | `1` | Isi `0` untuk mematikan arsip otomatis walau token sudah diisi |
 | `MIN_FREE_DISK_GB` | `3` | Tahap render tidak dimulai jika sisa disk di bawah angka ini |
+| `LIMIT_RESUME_DELAY_MIN` | `2` | Jeda (menit) setelah limit Claude reset sebelum antrean dilanjutkan otomatis |
 | `MOCK_MODE` / `MOCK_SPEED` | `0` / `1` | Mode simulasi dan kecepatannya |
 | `PUBLIC_URL` | — | Opsional, bisa diisi dari aplikasi. Alamat publik kantor untuk callback OAuth |
 | `SECRET_KEY` | otomatis | Opsional. Kunci enkripsi token dan client (64 hex). Kosong = dibuat otomatis di `data/secrets/.master-key` |
@@ -471,7 +473,7 @@ Pekerjaan yang belum kebagian giliran ditandai ⏳. Pantau tab **Server**: kalau
 | Folder `data/` sudah dipindah tetapi video tidak bisa diputar | Dulu terjadi bila folder aplikasi di server baru berbeda. Sekarang lokasi job disesuaikan otomatis ke `DATA_DIR` saat server dinyalakan; restart server. Kalau tetap gagal, pastikan `data/jobs/` ikut tersalin |
 | Server berhenti dengan pesan `ACCESS_TOKEN belum diisi` | Isi `ACCESS_TOKEN` di `.env` dengan `openssl rand -hex 24` |
 | Semua tahap gagal cepat, log menyebut login/auth | Claude Code belum login untuk user yang menjalankan server. Jalankan `claude` sebagai user itu (`sudo -iu kantor claude` di VPS), atau isi `CLAUDE_CODE_OAUTH_TOKEN` |
-| Tahap gagal karena batas pemakaian | Kuota langganan Claude habis. Tunggu kuota pulih, lalu klik **Ulangi** |
+| Antrean berhenti dengan tulisan "Limit Claude tercapai" | Kuota langganan Claude habis. Tidak perlu apa-apa: antrean dilanjutkan sendiri pada jam yang tertulis. Sudah menaikkan paket? Klik **Coba sekarang** |
 | `final.mp4` berukuran 0 byte atau tidak bisa diputar | ffmpeg belum terpasang atau versinya di bawah 7. Pasang ffmpeg 7+, lalu ulangi dari tahap Studio |
 | Video tanpa suara narasi | Tier `voice` Lemo-Opuscar belum terpasang. Jalankan `sh "$S" deps voice` (langkah 4.3) |
 | Tahap Studio timeout | Render panjang. Naikkan `TIMEOUT_PRODUCTION_MIN` (misal 240), lalu **Ulangi**. Sutradara melanjutkan dari hasil yang sudah ada di folder |
@@ -506,6 +508,7 @@ lib/config.js         pembacaan .env dan nilai default
 lib/store.js          penyimpanan state JSON (divisi, job, aturan, usage, chat)
 lib/orchestrator.js   antrean ringan/berat & alur tahap
 lib/runner.js         menjalankan Claude Code (atau simulator) dan membaca usage
+lib/limit.js          membaca pesan limit Claude dan menghitung waktu reset
 lib/stages.js         definisi tahap & prompt staf (ubah di sini untuk mengubah cara kerja staf)
 lib/monitor.js        pemantau CPU/RAM/disk/proses untuk Ruang Server
 lib/assistant.js      Asisten CEO (Claude Code mode baca saja)

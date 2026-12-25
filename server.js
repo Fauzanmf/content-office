@@ -187,6 +187,7 @@ function snapshot() {
     claude: claudeInfo.ok ? claudeInfo.version : null,
     stages: STAGES.map(({ id, name, staff, heavy }) => ({ id, name, staff, heavy })),
     limits: { light: cfg.lightConcurrency, heavy: cfg.heavyConcurrency, total: cfg.maxTotalConcurrency },
+    claudeLimit: orch.limitInfo(),
     divisions: store.data.divisions,
     floors: store.data.floors,
     rules: store.data.rules,
@@ -243,6 +244,7 @@ orch.on('division', (division) => broadcast({ type: 'division', division }));
 orch.on('divisionDeleted', (id) => broadcast({ type: 'divisionDeleted', id }));
 orch.on('rules', (rules) => broadcast({ type: 'rules', rules }));
 orch.on('memo', (memo) => broadcast({ type: 'memo', memo }));
+orch.on('claudeLimit', (claudeLimit) => broadcast({ type: 'claudeLimit', claudeLimit }));
 orch.on('session', (session) => broadcast({ type: 'session', session, usage: usageSummary() }));
 assistant.on('state', (a) => broadcast({ type: 'assistant', assistant: a }));
 publisher.on('publish', (ev) => broadcast({ type: 'publish', ...ev }));
@@ -446,6 +448,12 @@ async function handle(req, res) {
       store.save();
       broadcast({ type: 'settings', settings: store.data.settings });
       return send(res, 200, store.data.settings);
+    }
+
+    // limit Claude: lepas penahan antrean sebelum waktunya (misalnya paket sudah dinaikkan)
+    if (p === '/api/claude-limit/clear' && req.method === 'POST') {
+      orch.clearLimit();
+      return send(res, 200, { ok: true });
     }
 
     // asisten CEO
