@@ -239,7 +239,8 @@ test('Instagram: wadah, unggah, tunggu FINISHED, terbitkan', async () => {
   const s = sessions();
   const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4({ faststart: false }), meta: { caption: 'Hai' }, division: { social: { aiLabel: false } }, resume: s.resume() });
   assert.deepEqual(out, { postId: '7001', url: 'https://www.instagram.com/reel/abc/' });
-  assert.deepEqual(s.saved, [{ c: 'c1', stage: 'uploading' }, { c: 'c1', stage: 'uploaded' }]);
+  assert.deepEqual(s.saved.map(({ c, stage }) => ({ c, stage })), [{ c: 'c1', stage: 'uploading' }, { c: 'c1', stage: 'uploaded' }]);
+  assert.ok(s.saved.every((x) => x.at > 0 && x.at === s.saved[0].at), 'sesi mencatat waktu wadah dibuat');
   const container = form(calls[0]);
   assert.equal(container.upload_type, 'resumable');
   assert.equal(container.media_type, 'REELS');
@@ -257,9 +258,12 @@ test('Instagram: rupload membalas ProcessingFailedError tetapi wadah FINISHED, t
     [/GET .*\/7002\?/, { permalink: 'https://www.instagram.com/reel/def/' }],
   ]);
   const s = sessions();
-  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: s.resume() });
+  const notes = [];
+  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, onNote: (t) => notes.push(t), resume: s.resume() });
   assert.deepEqual(out, { postId: '7002', url: 'https://www.instagram.com/reel/def/' });
-  assert.deepEqual(s.saved.at(-1), { c: 'c2', stage: 'uploaded' });
+  assert.equal(notes.length, 1, 'error rupload yang dilewati dicatat ke log');
+  assert.match(notes[0], /ProcessingFailedError.*wadah c2 berstatus FINISHED.*dilanjutkan/);
+  assert.deepEqual({ ...s.saved.at(-1), at: 0 }, { c: 'c2', stage: 'uploaded', at: 0 });
 });
 
 test('Instagram: unggah gagal dan wadah belum menerima video, error asli diteruskan', async () => {
@@ -280,6 +284,51 @@ test('Instagram: wadah yang sudah terbit tidak diterbitkan dua kali', async () =
   assert.equal(out.noStats, true);
   assert.match(out.warnings[0], /tidak memberi ID postingannya/, 'alasan tanpa tautan dan statistik ikut dikirim');
   assert.equal(calls.length, 1);
+});
+
+// Wadah lama c0 masih IN_PROGRESS; wadah baru c5 langsung FINISHED.
+const stuckHandlers = () => [
+  [/GET .*\/c0\?/, { status_code: 'IN_PROGRESS' }],
+  [/POST .*\/901\/media_publish/, (c) => json({ id: form(c).creation_id === 'c5' ? '7005' : '7000' })],
+  [/POST .*\/901\/media$/, { id: 'c5', uri: 'https://rupload.facebook.com/ig-api-upload/v27.0/c5' }],
+  [/POST https:\/\/rupload/, { success: true }],
+  [/GET .*\/c5\?/, { status_code: 'FINISHED' }],
+  [/GET .*\/700\d\?/, { permalink: 'https://www.instagram.com/reel/baru/' }],
+];
+const NOW = 1_800_000_000_000;
+
+test('Instagram: wadah lama yang baru sebentar diproses ditunggu, tidak diunggah ulang', async () => {
+  let polls = 0;
+  const h = stuckHandlers();
+  h[0] = [/GET .*\/c0\?/, () => json({ status_code: polls++ ? 'FINISHED' : 'IN_PROGRESS' })];
+  const { adapter, calls } = make('instagram', h, { now: () => NOW });
+  const session = JSON.stringify({ c: 'c0', stage: 'uploaded', at: NOW - 20 * 60e3 });
+  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, resume: sessions().resume(session) });
+  assert.equal(out.postId, '7000');
+  assert.equal(calls.filter((c) => /\/901\/media$/.test(c.url)).length, 0, 'tidak ada wadah baru');
+});
+
+test('Instagram: wadah lama macet lebih dari 1 jam ditinggalkan, video diunggah ulang dari awal', async () => {
+  const { adapter, calls } = make('instagram', stuckHandlers(), { now: () => NOW });
+  const s = sessions();
+  const notes = [];
+  const session = JSON.stringify({ c: 'c0', stage: 'uploaded', at: NOW - 61 * 60e3 });
+  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, onNote: (t) => notes.push(t), resume: s.resume(session) });
+  assert.equal(out.postId, '7005');
+  assert.equal(out.url, 'https://www.instagram.com/reel/baru/');
+  assert.match(notes.join(' '), /Wadah c0 .*lebih dari 60 menit.*diunggah ulang dari awal/);
+  const published = calls.filter((c) => /media_publish/.test(c.url)).map((c) => form(c).creation_id);
+  assert.deepEqual(published, ['c5'], 'wadah lama tidak pernah diterbitkan');
+  assert.deepEqual(s.saved.at(-1), { c: 'c5', stage: 'uploaded', at: NOW });
+});
+
+test('Instagram: sesi lama tanpa catatan waktu dianggap macet dan diunggah ulang', async () => {
+  const { adapter, calls } = make('instagram', stuckHandlers(), { now: () => NOW });
+  const notes = [];
+  const out = await adapter.publish({ tokens: { accessToken: 't', igUserId: '901' }, filePath: mp4(), meta: {}, onNote: (t) => notes.push(t), resume: sessions().resume(JSON.stringify({ c: 'c0', stage: 'uploaded' })) });
+  assert.equal(out.postId, '7005');
+  assert.match(notes.join(' '), /sejak sebelum waktu unggah dicatat/);
+  assert.deepEqual(calls.filter((c) => /media_publish/.test(c.url)).map((c) => form(c).creation_id), ['c5']);
 });
 
 test('Instagram: tautan gagal diambil tidak membatalkan posting, tetapi dicatat sebagai peringatan', async () => {

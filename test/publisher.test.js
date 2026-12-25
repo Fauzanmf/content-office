@@ -196,6 +196,52 @@ test('video divisi A tidak pernah terunggah ke akun divisi B', async () => {
   for (const t of [tA, tB]) assert.ok(!raw.includes(t.accessToken) && !raw.includes(t.refreshToken), 'token tidak boleh ada di state.json');
 });
 
+test('saat server menyala: QC "siap" yang terhapus oleh revisi thumbnail dipulihkan tanpa langsung diantrekan', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kd-orch-'));
+  const store = new Store(dir);
+  const mk = (title, o = {}, qcLine = 'STATUS: SIAP UPLOAD') => {
+    const id = crypto.randomBytes(6).toString('hex');
+    const jdir = path.join(dir, 'jobs', id);
+    fs.mkdirSync(jdir, { recursive: true });
+    fs.writeFileSync(path.join(jdir, '04-publikasi.md'), `${qcLine}\n\n## Judul YouTube\n${title}\n`);
+    const job = { id, divisionId: 'd1', title, status: 'done', qc: null, revisions: 1, dir: jdir, stageIndex: STAGES.length, stages: { review: { status: 'done' }, thumbnail: { status: 'done' } }, createdAt: 1, files: [], ...o };
+    store.data.jobs.push(job);
+    return job;
+  };
+  const lost = mk('Hujan Batu');
+  const bad = mk('QC minta perbaikan', {}, 'STATUS: PERLU PERBAIKAN');
+  const running = mk('Sedang dikerjakan ulang', { status: 'queued' });
+  const external = mk('Dari kanal', { external: true });
+  const noReview = mk('QC belum jalan', { stages: { review: { status: 'pending' } } });
+  const archived = mk('File kerja di arsip');
+  fs.rmSync(path.join(archived.dir, '04-publikasi.md'));
+  const late = mk('STATUS jauh di bawah', {}, `${'x'.repeat(400)}\nSTATUS: SIAP UPLOAD`);
+
+  const orch = new Orchestrator(store, { dataDir: dir, maxTotalConcurrency: 1, lightConcurrency: 1, heavyConcurrency: 1, maxTurns: {}, timeoutsMin: {} }, () => {
+    throw new Error('runner tidak boleh dipanggil');
+  });
+  try {
+    assert.equal(lost.qc, 'siap');
+    assert.equal(lost.publish, undefined, 'tidak diantrekan otomatis; dikirim ke Sosmed dari kartu video');
+    assert.ok(lost.log.some((l) => /dipulihkan dari 04-publikasi\.md/.test(l.text)));
+    for (const j of [bad, running, external, noReview, archived, late]) assert.equal(j.qc, null, j.title);
+  } finally {
+    clearInterval(orch._tick);
+    clearInterval(orch._flush);
+    store.flush();
+  }
+});
+
+test('revisi dari Script (sebelum QC) tetap mengosongkan hasil QC', () => {
+  const fake = { log() {}, refreshFiles() {}, changed() {}, tick() {} };
+  const job = { id: 'x', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'kd-rev-')), status: 'done', qc: 'siap', stages: {}, stageIndex: STAGES.length };
+  Orchestrator.prototype._resetFrom.call(fake, job, STAGES.findIndex((s) => s.id === 'script'));
+  assert.equal(job.qc, null);
+  job.qc = 'siap';
+  Orchestrator.prototype._resetFrom.call(fake, job, STAGES.findIndex((s) => s.id === 'thumbnail'));
+  assert.equal(job.qc, 'siap', 'revisi thumbnail tidak menyentuh QC');
+});
+
 test('tanpa antrean: video lolos QC langsung terbit tanpa aksi apa pun', async () => {
   const { pub, mkDiv, mkJob, connect, until, calls } = setup();
   const A = mkDiv('Sains');
@@ -512,6 +558,24 @@ test('QC "PERLU PERBAIKAN" tidak pernah masuk antrean; QC "SIAP" masuk', async (
     assert.equal(good.publish.status, 'scheduled', 'tanpa antrean langsung terbit');
     assert.equal(good.publish.meta.youtube.title, 'Judul Uji');
     assert.equal(good.publish.metaSource, '04-publikasi.md', 'cadangan dipakai karena publikasi.json tidak ada');
+
+    // Revisi thumbnail saja: QC tidak diulang, jadi hasil QC lama tetap dipakai dan video masuk antrean lagi.
+    pub.setPausedAll(true);
+    const before = ran.length;
+    orch.addDirective(good.id, 'thumbnail', 'ganti warna latar', true);
+    assert.equal(good.qc, 'siap', 'QC tidak dibuang oleh revisi thumbnail');
+    assert.equal(good.publish, undefined, 'antrean lama dibatalkan dulu');
+    await waitDone(good);
+    assert.deepEqual(ran.slice(before), ['thumbnail'], 'hanya Thumbnail yang dikerjakan ulang');
+    assert.equal(good.qc, 'siap');
+    assert.ok(good.publish, 'video masuk meja Sosmed lagi');
+    assert.equal(good.publish.meta.youtube.title, 'Judul Uji');
+
+    // Revisi yang mengulang QC tetap membuang hasil QC lama.
+    orch._resetFrom(good, STAGES.findIndex((s) => s.id === 'review'));
+    assert.equal(good.qc, null);
+    await waitDone(good);
+    assert.equal(good.qc, 'siap');
   } finally {
     clearInterval(orch._tick);
     clearInterval(orch._flush);
